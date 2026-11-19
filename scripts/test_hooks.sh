@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The PreToolUse hooks against crafted hook JSON: no-rm-rf.sh and guard-human-repo.sh, allowed and refused cases, and
-# the fail-closed inputs. Nothing is deleted or written; the hooks only judge. HUMAN_REPO points at a temp dir.
+# the fail-closed inputs, and the lead worktree (a sibling and a nested one) with the git forms that would move a branch
+# other than LEAD_BRANCH. Nothing is deleted or written; the hooks only judge. HUMAN_REPO points at a temp dir.
 #
 #   scripts/test_hooks.sh
 #
@@ -12,7 +13,7 @@ hooks=$(cd "$(dirname "$0")/hooks" && pwd)
 root=$(cd "$hooks/../.." && pwd -P)
 hr=$(mktemp -d "${TMPDIR:-/tmp}/hooks-human.XXXXXX")
 hr=$(cd "$hr" && pwd -P)
-export HUMAN_REPO=$hr
+export HUMAN_REPO=$hr LEAD_WORKTREE= LEAD_BRANCH=
 failures=0 cases=0
 
 json() { python3 -c 'import json, sys; print(json.dumps({"tool_name": sys.argv[1], "cwd": sys.argv[2],
@@ -105,7 +106,64 @@ expect refuse guard-human-repo Bash "$root" "git --git-dir=$hr/.git --work-tree=
 expect refuse guard-human-repo Bash "$hr" "git stash"
 expect refuse guard-human-repo Bash "$hr" "git config user.name bot"
 
-rmdir "$hr"
+# Lead, a sibling worktree on branch lead: files and git are the agents', branches other than lead are not.
+lead=$(mktemp -d "${TMPDIR:-/tmp}/hooks-lead.XXXXXX")
+lead=$(cd "$lead" && pwd -P)
+# lexpect <allow|refuse> <tool> <cwd> <command or file_path> [env assignments...]
+lexpect() {
+    local want=$1 tool=$2 cwd=$3 cmd=$4
+    shift 4
+    judge "$want" "[$tool in $cwd] $cmd" guard-human-repo LEAD_WORKTREE="$lead" LEAD_BRANCH=lead "$@" \
+        < <(json "$tool" "$cwd" "$cmd")
+}
+lexpect allow Write "$root" "$lead/src/a.py"
+lexpect allow Bash "$lead" "echo x > src/a.py && sed -i s/a/b/ src/a.py && cp $hr/b.py src/"
+lexpect allow Bash "$lead" "git add -A && git commit -m 'refunds: idempotency key'"
+lexpect allow Bash "$lead" "git fetch origin && git rebase main && git rebase --onto main old-base lead"
+lexpect allow Bash "$lead" "git push origin lead && git push -u origin HEAD && git push --force-with-lease origin lead:lead"
+lexpect allow Bash "$root" "git -C $lead push origin +lead"
+lexpect allow Bash "$lead" "git checkout lead && git switch lead && git checkout -- src/a.py && git checkout main -- a.py"
+lexpect allow Bash "$lead" "git branch -f lead main && git reset --hard main && git merge main && git pull origin main"
+lexpect allow Bash "$lead" "git branch --show-current && git stash && git restore src/a.py"
+lexpect allow Bash "$hr" "git worktree add $lead lead"
+lexpect allow Bash "$root" "git -C $hr worktree add -b lead $lead main"
+lexpect refuse Bash "$lead" "git checkout main"
+lexpect refuse Bash "$lead" "git checkout -"
+lexpect refuse Bash "$lead" "git switch -c feature"
+lexpect refuse Bash "$lead" "git checkout -B main origin/main"
+lexpect refuse Bash "$lead" "git switch --detach HEAD~1"
+lexpect refuse Bash "$lead" "git push origin main"
+lexpect refuse Bash "$lead" "git push origin lead:main"
+lexpect refuse Bash "$lead" "git push --all origin"
+lexpect refuse Bash "$lead" "git push origin --delete lead"
+lexpect refuse Bash "$root" "git -C $lead branch -f main HEAD"
+lexpect refuse Bash "$lead" "git branch -D main"
+lexpect refuse Bash "$lead" "git branch -M main"
+lexpect refuse Bash "$lead" "git rebase lead main"
+lexpect refuse Bash "$lead" "git rebase --update-refs main"
+lexpect refuse Bash "$lead" "git fetch origin main:main"
+lexpect refuse Bash "$lead" "git pull origin +main:main"
+lexpect refuse Bash "$lead" "git update-ref refs/heads/main HEAD"
+lexpect refuse Bash "$lead" "git symbolic-ref HEAD refs/heads/main"
+lexpect refuse Bash "$hr" "git worktree add $lead main"
+lexpect refuse Bash "$hr" "git worktree add -b other $lead"
+lexpect refuse Bash "$hr" "git checkout lead"
+lexpect refuse Write "$root" "$hr/src/a.py"
+# LEAD_BRANCH unset: lead files stay writable, but no branch is the agents' to move.
+lexpect allow Write "$root" "$lead/src/a.py" LEAD_BRANCH=
+lexpect refuse Bash "$lead" "git checkout lead" LEAD_BRANCH=
+lexpect refuse Bash "$lead" "git push origin lead" LEAD_BRANCH=
+# Lead nested inside the human repo: carved out of it, the rest of the human repo still refused.
+nested=$hr/.worktrees/lead
+lexpect allow Write "$root" "$nested/src/a.py" LEAD_WORKTREE="$nested"
+lexpect allow Bash "$nested" "echo x > a.py && git commit -am x && git push origin lead" LEAD_WORKTREE="$nested"
+lexpect allow Bash "$root" "cp x $nested/src/ && sed -i s/a/b/ \$LEAD_WORKTREE/a.py" LEAD_WORKTREE="$nested"
+lexpect refuse Bash "$nested" "git checkout main" LEAD_WORKTREE="$nested"
+lexpect refuse Bash "$nested" "echo x > ../../a.py" LEAD_WORKTREE="$nested"
+lexpect refuse Write "$root" "$hr/src/a.py" LEAD_WORKTREE="$nested"
+lexpect refuse Bash "$hr" "git commit -am x" LEAD_WORKTREE="$nested"
+
+rmdir "$hr" "$lead"
 if (( failures )); then
     echo "hooks: $failures of $cases cases failed"
     exit 1

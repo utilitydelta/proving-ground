@@ -1,37 +1,37 @@
 ---
 name: closeoff
-description: Close-off mode. Use when the human asks to close off, recap or walk the provisional decisions, drain the decision backlog, or rule on cross-module doors. Recaps each decision in plain words with its code and evidence, collects the human's ruling by name, and writes it into the register.
+description: Close-off mode. Use when the human asks to close off, recap or walk the provisional decisions, rule on open findings, drain the decision backlog, or when scripts/decisions.py provisional passes the trigger in AGENTS.md. Recaps each decision with its code and evidence, collects the human's ruling by name, writes it into the register.
 ---
 
 # Close-off
 
-Building forces micro-decisions the spec never named. Agents file them as they go, and they stay provisional until the human rules with the code in front of them. Close-off drains that backlog. Typing past a line confirms nothing; silence confirms nothing.
+Agents file micro-decisions as they build. Each stays provisional until the human rules with the code in front of them. Typing past a line confirms nothing; silence confirms nothing.
 
 ## Prepare
 
 1. `scripts/new-session.sh closeoff <slug>`.
-2. Agenda from `scripts/decisions.py provisional` and `open`, ordered by how much later work builds on each: count the live decisions, `## Builds on` lines and unit records that cite it. The most leaned-on go first. Note the code each `touches`.
-3. Cross-module doors no single component owns go on one recap page: the door, whom it binds, variants, a recommendation.
-4. Re-check every item against the register and the code right before the session: parallel sessions change decisions. Drop items already ruled.
-5. Questions the human raised elsewhere (debrief, report) go at the top.
+2. Agenda: `scripts/decisions.py provisional` and `open`, the most leaned-on first (count the decisions, goals and unit records citing each). Open findings (`status: open` under `sessions/*/findings/`) go after.
+3. Re-check each item against the register and the code right before presenting: drop what was already ruled.
+4. Questions the human raised in a report go at the top.
 
 ## Deliver
 
-One theme at a time, short:
+One item at a time, short:
 
-1. The rule in one plain sentence, who made it (`bot`, or the human's answer before reading code), and what breaks without it.
+1. The rule in one plain sentence, who made it, what breaks without it.
 2. Where it lives: `file:line` in the human repo or lead, or "not built".
-3. The proposed ruling with its evidence command: confirm, overturn (name the replacement), defer (name the trigger event) or reopen.
+3. The proposal with its evidence command: confirm, overturn (name the replacement), defer (name the trigger) or reopen.
 
-Group decisions that stand or fall together only when the human says so.
+Findings: the claim, the evidence output, and the proposed status: `adopted`, `rejected` or `noise`.
 
 ## Collect
 
-- Each ruling is a History line: date, session, `confirmed at close-off`, `overturned`, `deferred` or `reopened`, with the human's words when they gave reasons. Set `status`; `replaced_by` on an overturn.
-- A decision the human changes becomes a new decision (`scripts/new-id.sh decision`), `decided_by: human-informed`, `status: confirmed`, and the old one is overturned. History lines on every decision it collides with.
-- **Overturn purge.** Each overturn lists in `report.md` the docs, harnesses, skills and lead code that carry the old concept (grep its wording). Purge docs, harnesses and skills this session; lead code becomes a queued unit or a `scraps.md` line.
-- `scripts/decisions.py stats` before and after into `report.md`; `scripts/decisions.py check` passes.
-- **Trigger.** Check the close-off count in `AGENTS.md` `## Project` against what this session saw. A rising overturn rate for `bot` calls is the case for lowering it; propose the new count to the human.
+- Each ruling is a History line with date, session and the human's words when they gave reasons. Set `status`; `replaced_by` on an overturn.
+- A changed decision becomes a new one, `decided_by: human-informed`, `status: confirmed`; the old one is overturned.
+- An overturn lists in `report.md` every doc, harness and skill carrying the old concept (grep its wording). Purge docs, harnesses and skills now; lead code becomes a roadmap line.
+- An architectural ruling the human wants kept: they write an ADR in `docs/adr/`; the History line points at it.
+- Findings: write `status`. A pattern of `noise` or `rejected` rewrites the skill or brief that produced them.
+- `scripts/decisions.py stats` before and after into `report.md`. A rising overturn rate for `bot` calls is the case for a lower trigger in `AGENTS.md`; propose it.
 - What the human leaves open stays on the agenda with the reason.
 
-Run `finish`.
+`finish`.

@@ -1,62 +1,85 @@
 # Harness
 
-The bot-built correctness tooling. One workspace per language or toolchain, `harness/<language>/`, each importing the product from `$TREE` at run time. `examples/kv-python/harness/` shows the shape.
+Bot-built verification. One workspace per language, `harness/<language>/`, each loading the product from `$TREE` at run time. A new harness lands with a gate stage, a `coverage.tsv` row, a `harness` row in `vocab.tsv` and at least one plant, in one commit. Traps agents have fallen into: `lessons.md`, read before writing an oracle, simulator or fuzz target.
 
-- **Probes:** builds, layout and API diffs, dependency allowlists, cycle checks. Seconds.
-- **Blind oracles:** contract tests from the public surface only (`build-method:implementation-loop`).
-- **Simulators (`dst`):** seeded driver, fault injection at the declared seam, independent reference model, history checker, tapes.
-- **Fuzz, property tests, bounded proofs:** seeded from real encodes.
-- **Crash and chaos:** torn writes, kills, device faults.
-- **Benches:** pinned runs, output to `baselines/`.
+## Methods
 
-A new harness lands with a `scripts/gate.sh` stage, a `coverage.tsv` row and at least one plant, in one commit.
+Pick by what the law is about. Test layers and mutation testing: `build-method:writing-tests`.
 
-## Importing the product from TREE
+| The law is over | Use |
+|---|---|
+| One function's input space (parsers, arithmetic, validation) | Property tests with fixed cases for the edges; fuzzing with dishonest input for anything that decodes bytes |
+| Retries, duplicates, reordering, crashes, timeouts | Deterministic simulation (below) |
+| A public interface or format | Blind contract tests from the spec; consumer contract tests where another system depends on it |
+| The deployed shape, every part together | End-to-end tests, each asserting resulting state, not only the response |
+| Behaviour under real faults (killed processes, slow dependencies, lost messages) | Chaos runs with a checker over what callers were told |
+| Whether any of the above can fail at all | Plants (below) and mutation testing on the diff |
 
-Harness code reads one variable, `TREE`, and loads the product from it when it runs. The gate sets it to a snapshot, `scripts/coverage-plants.sh` and `scripts/plants.sh` to clean and planted copies, `scripts/affected.sh` to the live `HUMAN_REPO`. A static path to `HUMAN_REPO` in a manifest grades the live tree every time: the plant goes uncaught and the snapshot is ignored, and both still print OK. Never copy or vendor the product's source.
+## Deterministic simulation
 
-Build output never lands in `TREE`: `scripts/run.sh` points caches at `.run/build/`. A toolchain that must write into the tree it builds (npm install, dotnet obj/bin, pip -e, make) builds a snapshot copy under `.run/tmp/`.
+Crash, retry and ordering bugs live in schedules no unit test writes by hand.
+
+- **Seam.** The simulator drives the code where effects cross: storage, the network, a clock, a dependency's client. Behind the seam, no real I/O, time or randomness.
+- **Driver.** Seeded and single-threaded. Same seed, same run. Every loop has a step cap.
+- **Faults at the seam.** Timeouts, duplicate and reordered messages, a crash between any two effects, errors that later clear. A failed call to a dependency is ambiguous unless its protocol says otherwise: a timeout may have done the work.
+- **Reference model and checker**, written from the contract by an agent that never read the implementation. The code under test is never its own oracle.
+- **Tapes.** Every run records seed and events. A failing seed becomes a fixed tape and a replay test.
+- **Liveness.** A rule that blocks progress (a lock, a wait on a reply) gets a check that something eventually proceeds.
+- **Explorers keep up.** A change that adds an event or command extends every simulator whose laws it touches before the implementer starts.
+- **Each scope asserts the shapes it claims occurred.** A scope named for a crash mid-write counts the runs that crashed mid-write.
+- A sweep that is the main proof of a safety rule is rerun at ten times the seeds before the model is called green.
+
+## Loading the product from TREE
+
+Harness code reads `TREE` and loads the product from it. The gate sets it to a snapshot, plants to planted copies, `scripts/affected.sh` to the live `HUMAN_REPO`. A fixed path in a manifest grades the live tree every time: the plant goes uncaught and both still print OK. Never copy the product's source.
+
+Build output never lands in `TREE`: `scripts/run.sh` points caches at `.run/build/`. A toolchain that writes into the tree it builds (npm install, dotnet obj/bin) builds a snapshot copy under `.run/tmp/`.
 
 | Ecosystem | Recipe |
 |---|---|
-| Rust | A `path` dependency is fixed in the manifest, so declare the product as a registry dependency (`product = "0.1"`, matching its version) and have the stage patch it per run: `cargo test --offline --config 'patch.crates-io.product.path="'"$TREE"'/crates/product"'`. Awkward, but every run builds the tree it names, offline. `CARGO_TARGET_DIR` stays under `.run/build/` |
-| TypeScript / JS | `await import(path.join(process.env.TREE, "src/index.ts"))` through a runner that loads TS (tsx), or the built JS from a snapshot copy. No `file:` dependency |
+| TypeScript / JS | `await import(path.join(process.env.TREE, "src/index.ts"))` through tsx, or the built JS from a snapshot copy. No `file:` dependency |
 | Python | `sys.path.insert(0, os.environ["TREE"])` (or `TREE/src`) before the product import |
-| Go | One wrapper, `harness/go/go.sh`, for every go subcommand: it writes a `go.work` into `$RUN_OUT` that uses the harness module and `$TREE`, exports `GOWORK` to it and runs `go "$@"`. vet, build and test all need the workspace, so no stage calls `go` bare. Workspace mode rejects `-mod=mod`: keep it out of `GOFLAGS` |
-| C / C++ | `-I$TREE/include` and the product sources compiled from `$TREE`, objects under `.run/build/`, HAL fakes from the harness standing in for hardware |
-| .NET | `<ProjectReference Include="$(TREE)/src/Product/Product.csproj" />`, `TREE` passed as an MSBuild property; build a snapshot copy, since obj/ and bin/ land beside the project |
-
-A workspace pointed at lead or a scratch copy is listed under Platforms in `docs/ARCHITECTURE.md` with the reason.
+| Go | One wrapper, `harness/go/go.sh`, writes a `go.work` into `$RUN_OUT` using the harness module and `$TREE` and runs `go "$@"` |
+| .NET | `<ProjectReference Include="$(TREE)/src/Product/Product.csproj" />` with `TREE` as an MSBuild property, on a snapshot copy |
+| Java / Kotlin | A Gradle composite build: `includeBuild(System.getenv("TREE"))`, build dirs under `.run/build/` |
+| Containers | `docker compose` with the build context set to `$TREE`, a unique project name per run, torn down on exit |
 
 ## coverage.tsv
 
-The machine-readable coverage map; `scripts/lint.py` fails when it is missing or empty. Columns: `glob`, `command`, `tier`, `budget_s`, `plant`.
+Columns: `glob`, `command`, `tier`, `budget_s`, `plant`, `tags`.
 
-- `glob` matches paths in the human repo. `scripts/affected.sh [base] [--run] [--tier quick|harness|full]` prints the rows whose globs match the paths changed since `base`, up to the quick tier unless `--tier` raises it; `--run` runs them under `scripts/run.sh`. A diff no row matches under `--run` prints `BLIND affected` and exits 2.
-- `command` is bare (no `scripts/run.sh` inside: the caller wraps it) and reads the product through `$TREE`.
-- `tier` is one of the `fast-feedback` tiers; `budget_s` is measured, not guessed.
-- `plant` names the patch the row must catch. The gate's harness tier proves it with `scripts/coverage-plants.sh <tree>`: the row's command runs with `TREE` on a clean copy, where it must be green, and on a copy with that plant applied, where it must be red. FAIL there usually means the command reads a fixed path instead of `$TREE`. A plant no row names is only a standalone `scripts/plants.sh` check, and the harness tier warns about it.
+- `glob` matches human-repo paths; `scripts/affected.sh [base] [--run]` prints or runs the rows a diff touches. A diff no row matches under `--run` is `BLIND affected`, a coverage gap.
+- `command` is bare (the caller wraps it in `scripts/run.sh`) and reads the product through `$TREE`.
+- `tier`: probe, targeted, quick, harness or full. `budget_s` is measured: `scripts/affected.sh --measure`.
+- `plant` names the patch the row must catch; the gate's harness tier proves it red on the planted copy and green on a clean one.
+- `tags` come from `tags.tsv`, a closed vocabulary lint enforces. Select with `--include a,b` (all), `--include-or` (any), `--exclude`, `--exclude-or`; `--all` ignores the diff.
 
 A row without a measured budget or a proven plant is not finished.
 
+## vocab.tsv
+
+The product's vocabulary (commands, messages, error codes, config keys) held against every harness. `scripts/harness-vocab.py` extracts it from the product at run time through `set` rows (a file glob and a regex), so a kind the human adds shows up without anyone listing it. A cell nothing covers is `MISSING` and red; waivers are `alias` (driven under another name), `exempt` (decision id) or `planned` (roadmap id). The gate's `vocab` stage runs `--ratchet` against `vocab.baseline`, which only shrinks. Row shapes: the script's header.
+
 ## Plants
 
-A plant is a deliberate break of the code under test, kept as a patch, that a named check must catch. `scripts/new-plant.sh` writes one from an edited copy. `scripts/plants.sh <tree> <plants-dir>` first runs each distinct check once on a clean copy, where it must be green; then, per `*.patch`, it copies the tree fresh, applies the patch with `git apply`, and runs the check from this repo's root under `scripts/run.sh` with `TREE` set to the patched copy and `PLANT_OUT` to an empty dir for tapes. Per plant:
-
-- `OK`: the check went red. The plant is caught.
-- `FAIL`: the check stayed green. The harness is blind to this bug.
-- `BLIND`: no `# check:` line, the patch no longer applies, the check is red on the clean tree, or the run was refused, timed out or killed.
-
-Keep plants in `harness/<language>/plants/`. Each file is header comment lines, then a unified diff with paths relative to the tree root:
+A plant is a deliberate bug, kept as a patch, that a named check must catch. `scripts/new-plant.sh` writes one from an edited copy; plants live in `harness/<language>/plants/`.
 
 ```
-# Acks a write on its append completion, before fsync. A crash before fsync loses an acked write.
+# Acks the write before it is durable. A crash between them loses an acked write.
 # check: python3 harness/python/sim.py --tree "$TREE" --seeds 200 --tape-dir "$PLANT_OUT"
 # timeout: 60
-diff --git a/kvcore.py b/kvcore.py
---- a/kvcore.py
-+++ b/kvcore.py
-@@ ...
+diff --git a/src/store.py b/src/store.py
+...
 ```
 
-The first line says what the plant breaks. `# check:` must exit nonzero with the plant applied; `# timeout:` is optional, in seconds. `examples/kv-python/plants/` has three working plants. The gate's harness tier grades plants through their coverage rows (`scripts/coverage-plants.sh`), with the row's command, not the plant's `# check:` line; `scripts/plants.sh` is the standalone check by `# check:` that Tend runs over every plants dir. A plant that turns BLIND after a human change is fixed or replaced in the same session.
+`scripts/plants.sh <tree> <plants-dir>`: `OK` the check went red, `FAIL` it stayed green (the harness is blind to this bug), `BLIND` the patch no longer applies or the check is red on a clean tree. A plant gone BLIND after a human change is fixed in the same session.
+
+## Gate budgets and ledger
+
+Each stage gets a row in `baselines/gate-budgets.tsv`, seeded from a measured green full run (`scripts/gate_ledger.py seed-budgets --reason '<why>'`), never by hand. Over it, the stage is `SLOW` and red; with no row, its time is unjudged. Every whole-tier run appends to `baselines/gate-ledger.jsonl`, with the tree commit and a digest of the tooling.
+
+- `scripts/gate_ledger.py check` exits 0 only for a green full run on this commit with this tooling, or one whose red stages are each owed.
+- `scripts/gate_ledger.py owe --stage <name|'unjudged time'> --reason <text>` is the only waiver, and the human sees it.
+- `compare` prints the newest green run against the one before; `last` prints the newest row.
+
+A `--only <regex>` run ends `GATE PARTIAL` and closes nothing.

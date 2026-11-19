@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Self-test for the register and scaffolding scripts, run in temp dirs: decisions.py, risks.py, findings.py,
-skeleton.py, new-id.sh, new-session.sh, lint.py (default and --adoption), affected.sh, changed-tooling.sh.
+skeleton.py, new-id.sh, new-session.sh (and goal-lint.py on its task skeleton), lint.py (default and --adoption),
+affected.sh, changed-tooling.sh.
 
   python3 scripts/test_ledgers.py
 """
@@ -327,27 +328,66 @@ class Scaffolding(unittest.TestCase):
         out = self.run_script("new-id.sh", "finding", "lost-ack", str(session))
         self.assertEqual(pathlib.Path(out.stdout.strip()), session / "findings" / "001-lost-ack.md")
 
-    def test_new_session_numbers_and_factory_skeleton(self):
+    def test_new_session_numbers_and_task_skeleton(self):
         (self.root / "sessions" / "session-v9-task-old").mkdir()
         (self.root / "sessions" / "session-v10-tend-old").mkdir()
-        self.assertEqual(self.run_script("new-session.sh", "deploy", "x").returncode, 2)
-        out = self.run_script("new-session.sh", "factory", "night-build")
+        for gone in ("deploy", "watch", "factory", "debrief", "invariant"):
+            self.assertEqual(self.run_script("new-session.sh", gone, "x").returncode, 2, gone)
+        out = self.run_script("new-session.sh", "task", "add-refunds")
         folder = pathlib.Path(out.stdout.strip())
-        self.assertEqual(folder.name, "session-v11-factory-night-build", out.stderr)
-        for name in ("goal.md", "log.md", "human.md", "report.md", "scraps.md", "session-state.md", "progress.md"):
+        self.assertEqual(folder.name, "session-v11-task-add-refunds", out.stderr)
+        for name in ("goal.md", "log.md", "human.md", "report.md", "scraps.md"):
             self.assertTrue((folder / name).is_file(), name)
-        for name in ("findings", "briefs", "reviews", "scratch", "units", "jobs/pending", "jobs/running", "jobs/done"):
+        for name in ("findings", "briefs", "reviews", "scratch"):
             self.assertTrue((folder / name).is_dir(), name)
-        goal = (folder / "goal.md").read_text()
-        for heading in ("## Ask", "## Acceptance", "## Delta", "## Weight", "## Builds on"):
-            self.assertIn(heading + "\n", goal)
         self.assertIn("WARNING: HUMAN_REPO", out.stderr)
-        state = (folder / "session-state.md").read_text()
-        for line in ("Status: building", "## Queue", "## Waiting", "## Done", "human head:", "lead head:"):
-            self.assertIn(line, state)
-        plain = pathlib.Path(self.run_script("new-session.sh", "task", "y").stdout.strip())
-        self.assertEqual(plain.name, "session-v12-task-y")
-        self.assertFalse((plain / "session-state.md").exists())
+        goal = (folder / "goal.md").read_text()
+        self.assertEqual([line for line in goal.splitlines() if line.startswith("## ")],
+                         ["## Ask", "## Acceptance", "## Delta", "## Weight", "## Simplest alternative",
+                          "## Harness impact", "## Builds on"])
+        self.assertFalse((self.root / "spikes").exists(), "only a spike makes spikes/")
+        # A fresh task skeleton is refused until weight and the simplest alternative are filled.
+        lint = subprocess.run([sys.executable, str(self.root / "scripts" / "goal-lint.py"), str(folder / "goal.md")],
+                              capture_output=True, text=True)
+        self.assertEqual(lint.returncode, 1, lint.stdout)
+        self.assertIn("`## Weight` is missing or empty", lint.stdout)
+        tend = pathlib.Path(self.run_script("new-session.sh", "tend", "prune").stdout.strip())
+        self.assertEqual(tend.name, "session-v12-tend-prune")
+        self.assertNotIn("## Harness impact", (tend / "goal.md").read_text())
+        self.assertEqual(pathlib.Path(self.run_script("new-session.sh", "closeoff", "q4").stdout.strip()).name,
+                         "session-v13-closeoff-q4")
+
+    def test_new_spike_session_gets_a_spike_folder_lint_accepts(self):
+        out = self.run_script("new-session.sh", "spike", "queue-choice")
+        folder = pathlib.Path(out.stdout.strip())
+        self.assertEqual(folder.name, "session-v1-spike-queue-choice", out.stderr)
+        readme = self.root / "spikes" / folder.name / "README.md"
+        self.assertEqual([line for line in readme.read_text().splitlines() if line.startswith("## ")],
+                         ["## Question", "## Answer", "## Evidence", "## Decisions"])
+        lint = [sys.executable, str(self.root / "scripts" / "lint.py")]
+        self.assertEqual(subprocess.run(lint, capture_output=True).returncode, 0)
+        readme.write_text("# Spike\n\n## Question\n\n## Answer\n")
+        out = subprocess.run(lint, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn(f"spikes/{folder.name}/README.md: no ## Evidence, ## Decisions", out.stderr)
+        readme.unlink()
+        self.assertIn(f"spikes/{folder.name}/README.md: missing", subprocess.run(lint, capture_output=True,
+                                                                                 text=True).stderr)
+
+    def test_lint_refuses_a_directory_loose_at_the_root(self):
+        lint = [sys.executable, str(self.root / "scripts" / "lint.py")]
+        self.git("init", "-q")
+        (self.root / "experiments").mkdir()
+        (self.root / "experiments" / "a.py").write_text("x\n")
+        out = subprocess.run(lint, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("experiments/: directory at the repo root", out.stderr)
+        (self.root / "experiments" / "a.py").unlink()
+        (self.root / "experiments").rmdir()
+        (self.root / "spikes" / "s" / "target").mkdir(parents=True)
+        (self.root / "spikes" / "s" / "README.md").write_text("## Question\n## Answer\n## Evidence\n## Decisions\n")
+        out = subprocess.run(lint, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
 
     def test_new_session_parallel_never_collides(self):
         with ThreadPoolExecutor(max_workers=8) as pool:
@@ -471,7 +511,7 @@ class Scaffolding(unittest.TestCase):
         out = subprocess.run(lint, capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, out.stderr)
         rows += ["src/*.py\tpython3 v.py --tree $TREE\tslow\tabout 20\tharness/py/plants/gone.patch", "too\tfew",
-                 "src/*.py\tpython3 w.py --tree examples/kv/product\tquick\t1\t",
+                 "src/*.py\tpython3 w.py --tree ../product\tquick\t1\t",
                  "src/*.py\tscripts/run.sh -t 60 -- python3 x.py --tree \"$TREE\"\tquick\t1\t"]
         table.write_text("\n".join(rows) + "\n")
         (plants / "nocheck.patch").write_text("# Breaks y.\ndiff --git a/y b/y\n# check: after the diff\n")
@@ -486,7 +526,7 @@ class Scaffolding(unittest.TestCase):
         for absent in ("coverage.tsv:2", "coverage.tsv:3", "coverage.tsv:4", "coverage.tsv:5", "good.patch",
                        "row-graded.patch"):
             self.assertNotIn(absent, out.stderr)
-        # The table must exist and hold a data row: rows are what the harness tier grades.
+        # The table must exist; a header-only table passes (--adoption refuses it).
         for text in (None, "glob\tcommand\ttier\tbudget_s\tplant\n# a comment\n\n"):
             with self.subTest(table=text):
                 table.unlink(missing_ok=True)
@@ -496,8 +536,30 @@ class Scaffolding(unittest.TestCase):
                     p.unlink()
                 (plants / "row-graded.patch").write_text("# x\n# check: false\ndiff --git a/z b/z\n")
                 out = subprocess.run(lint, capture_output=True, text=True)
-                self.assertEqual(out.returncode, 1, out.stderr)
-                self.assertIn("harness/coverage.tsv: " + ("missing" if text is None else "no data rows"), out.stderr)
+                self.assertEqual(out.returncode, 1 if text is None else 0, out.stderr)
+                if text is None:
+                    self.assertIn("harness/coverage.tsv: missing", out.stderr)
+
+    def test_lint_coverage_tags(self):
+        lint = [sys.executable, str(self.root / "scripts" / "lint.py")]
+        table = self.root / "harness" / "coverage.tsv"
+        vocab = self.root / "harness" / "tags.tsv"
+        rows = [COVERAGE_HEADER.rstrip("\n") + "\ttags",
+                "src/*.py\tpython3 t.py --tree \"$TREE\"\tquick\t1\t",
+                "src/*.py\tpython3 u.py --tree \"$TREE\"\tquick\t1\t\tcrash,ack"]
+        table.write_text("\n".join(rows) + "\n")
+        out = subprocess.run(lint, capture_output=True, text=True)
+        self.assertIn("coverage.tsv:3: tags crash,ack but no harness/tags.tsv", out.stderr)
+        vocab.write_text("tag\tmeaning\ncrash\tfaults at the seam\nack\tdurable acks\n")
+        out = subprocess.run(lint, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        table.write_text("\n".join(rows + ["src/*.py\tpython3 v.py --tree \"$TREE\"\tquick\t1\t\tack,nope"]) + "\n")
+        vocab.write_text("tag\tmeaning\ncrash\tfaults at the seam\nack\tdurable acks\nack\tagain\nBad_Tag\tx\n")
+        out = subprocess.run(lint, capture_output=True, text=True)
+        self.assertEqual(out.returncode, 1)
+        for expected in ("coverage.tsv:4: tag(s) nope not in harness/tags.tsv", "tags.tsv:4: tag ack listed twice",
+                         "tags.tsv:5: expected a kebab-case tag"):
+            self.assertIn(expected, out.stderr)
 
     def test_clean_tmp_default_ages_out_and_all_clears(self):
         run = self.root / ".run"
@@ -537,70 +599,37 @@ class Scaffolding(unittest.TestCase):
     def test_lint_adoption(self):
         lint = [sys.executable, str(self.root / "scripts" / "lint.py"), "--adoption"]
         (self.root / "AGENTS.md").write_text("# Rules\n\n## Project\n\n- **Human repo:** `<path>`.\n"
-                                             "- **Workload shapes (optional):** <docs/workload-shapes.md, or none>\n"
-                                             "\n## Next\n<x y z>\n")
-        (self.root / "examples" / "kv").mkdir(parents=True)
-        (self.root / "project.env").write_text("HUMAN_REPO=examples/kv\nTEMPLATE_ORIGIN=owner/template\n")
-        docs = self.root / "docs"
-        docs.mkdir()
-        (docs / "workload-shapes.md").write_text("| Shape |\n|---|\n| EXAMPLE ROW: ingest |\n")
-        (docs / "ARCHITECTURE.md").write_text("| Subsystem | Location | State |\n|---|---|---|\n"
-                                              "| Gate | `scripts/gate.sh <tree> [quick\\|full]` | Stub: example only |\n")
+                                             "- **Lead:** <branch>\n\n## Next\n<x y z>\n")
+        (self.root / "project.env").write_text("HUMAN_REPO=../your-product\nTEMPLATE_ORIGIN=owner/template\n")
+        (self.root / "harness" / "coverage.tsv").write_text(COVERAGE_HEADER + "# src/*\tpython3 t.py \"$TREE\"\n")
         # Its own gate.sh, never the repo's: adopting the real one must not break this test.
         gate = self.root / "scripts" / "gate.sh"
         gate.write_text("#!/usr/bin/env bash\n# ADOPT: product stages below.\n"
-                        "stage unit quick -- python3 examples/kv-python/harness/t.py --tree \"$TREE\"\n")
+                        "# stage api quick -- python3 -m pytest -q harness/api\n# ADOPT: product stages above.\n"
+                        "stage outside quick -- true\n")
         self.git("init", "-q")
         self.git("remote", "add", "origin", "git@github.com:owner/template.git")
         out = subprocess.run(lint, capture_output=True, text=True, env=self.env)
         self.assertEqual(out.returncode, 1)
-        for expected in ("HUMAN_REPO still points into examples/", "AGENTS.md:5: ## Project still holds template text",
+        for expected in ("HUMAN_REPO is still the placeholder ../your-product",
+                         "AGENTS.md:5: ## Project still holds template text",
                          "AGENTS.md:6: ## Project still holds template text",
-                         "docs/workload-shapes.md still holds its EXAMPLE ROW marker",
-                         "docs/ARCHITECTURE.md:3: Gate row still says Stub", "scripts/gate.sh:3:",
+                         "harness/coverage.tsv: no data rows", "scripts/gate.sh: no live stage between the ADOPT markers",
                          "git origin git@github.com:owner/template.git is the template"):
             self.assertIn(expected, out.stderr)
-        self.assertNotIn("AGENTS.md:10", out.stderr)
-        self.assertNotIn("references examples", out.stderr, "HUMAN_REPO in examples/ already says it")
-        human = self.root / "product"
-        human.mkdir()
+        self.assertNotIn("AGENTS.md:9", out.stderr)
+        (self.root / "project.env").write_text("HUMAN_REPO=missing\nTEMPLATE_ORIGIN=owner/template\n")
+        self.assertIn("HUMAN_REPO 'missing' is not a directory", subprocess.run(lint, capture_output=True, text=True,
+                                                                                env=self.env).stderr)
+        (self.root / "product").mkdir()
         self.git("remote", "set-url", "origin", "git@github.com:owner/template-fork.git")
         (self.root / "project.env").write_text("HUMAN_REPO=product\nTEMPLATE_ORIGIN=owner/template\n")
-        (self.root / "AGENTS.md").write_text("# Rules\n\n## Project\n\n- **Human repo:** `../product`.\n"
-                                             "- **Workload shapes:** docs/workload-shapes.md\n")
-        (docs / "workload-shapes.md").write_text("| Shape |\n|---|\n| Ingest |\n")
-        (docs / "ARCHITECTURE.md").write_text("| Gate | `scripts/gate.sh` | Working: unit, sim |\n")
-        gate.write_text("#!/usr/bin/env bash\n# was: stage kv-example quick -- examples/kv-python/gate.sh\n"
-                        "stage unit quick -- python3 harness/t.py --tree \"$TREE\"\n")
-        out = subprocess.run(lint, capture_output=True, text=True, env=self.env)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        gate.write_text(gate.read_text() + "  stage kv quick -- bash examples/kv-python/gate.sh\n")
-        self.assertIn("scripts/gate.sh:4:", subprocess.run(lint, capture_output=True, text=True, env=self.env).stderr)
-        gate.write_text("#!/usr/bin/env bash\n")
-        # Leftover pointers at the example, outside examples/ and outside the README's Adopting it steps.
-        (self.root / "README.md").write_text("# T\n\n## Adopting it\n\n1. Delete `examples/`.\n\n## Map\n\n"
-                                             "See examples/kv-python.\n")
-        (docs / "ARCHITECTURE.md").write_text("| Gate | `scripts/gate.sh` | Working |\n"
-                                              "| Worked example | `examples/kv-python/` | Delete |\n")
-        (self.root / "harness" / "README.md").write_text("Pattern: examples/kv-python/harness.\n")
-        (self.root / "harness" / "coverage.tsv").write_text("glob\tcommand\n# examples/ in a comment\n")
-        (self.root / "INDEX.md").write_text("| quick | 0.48 s (lint 0.06, kv-example 0.42) |\n")
-        (self.root / "examples" / "kv" / "README.md").write_text("examples/kv inside examples/ is fine\n")
-        out = subprocess.run(lint, capture_output=True, text=True, env=self.env)
-        self.assertEqual(out.returncode, 1, out.stderr)
-        for expected in ("README.md:9: references examples/", "docs/ARCHITECTURE.md:2: references examples/",
-                         "harness/README.md:1: references examples/", "INDEX.md:1: references examples/"):
-            self.assertIn(expected, out.stderr)
-        for absent in ("README.md:5:", "coverage.tsv", "examples/kv/README.md", "scripts/lint.py"):
-            self.assertNotIn(absent, out.stderr)
-        (self.root / "README.md").write_text("# T\n")
-        (docs / "ARCHITECTURE.md").write_text("| Gate | `scripts/gate.sh` | Working |\n")
-        (self.root / "harness" / "README.md").write_text("Pattern: harness/py.\n")
-        (self.root / "INDEX.md").write_text("| quick | 0.48 s |\n")
-        # Workload shapes: none, said plainly, needs no file.
-        (docs / "workload-shapes.md").unlink()
-        (self.root / "AGENTS.md").write_text("## Project\n\n- **Workload shapes:** none\n")
-        gate.write_text("#!/usr/bin/env bash\n")
+        (self.root / "AGENTS.md").write_text("# Rules\n\n## Project\n\n- **Human repo:** `../product`.\n")
+        (self.root / "harness" / "coverage.tsv").write_text(COVERAGE_HEADER + "src/*\tpython3 t.py \"$TREE\"\t"
+                                                            "quick\t1\t\n")
+        gate.write_text(gate.read_text().replace("# ADOPT: product stages above.",
+                                                 "  stage api quick -- python3 -m pytest -q harness/api\n"
+                                                 "# ADOPT: product stages above."))
         out = subprocess.run(lint, capture_output=True, text=True, env=self.env)
         self.assertEqual(out.returncode, 0, out.stderr)
 
@@ -699,6 +728,51 @@ class Affected(unittest.TestCase):
         out = self.affected("HEAD~1")
         self.assertEqual(out.stdout, "")
         self.assertIn("no coverage row up to tier quick matches the 1 changed path(s); run the quick gate", out.stderr)
+
+    def tag_rows(self):
+        (self.root / "harness" / "tags.tsv").write_text("tag\tmeaning\nfast\tf\nslow\ts\nnet\tn\n")
+        rows = ["glob\tcommand\ttier\tbudget_s\tplant\ttags",
+                "src/*.py\tnet-fast\ttargeted\t1\t\tnet,fast",
+                "src/*.py\tnet-slow\tquick\t1\t\tnet,slow",
+                "src/store/*.py\tstore-fast\ttargeted\t1\t\tfast",
+                "src/*.py\tuntagged\tquick\t1\t"]
+        (self.root / "harness" / "coverage.tsv").write_text("\n".join(rows) + "\n")
+
+    def test_tag_selectors(self):
+        self.tag_rows()
+        (self.human / "src" / "net.py").write_text("changed\n")
+        cases = {("--include", "net,fast"): ["net-fast"],
+                 ("--include-or", "slow,fast"): ["net-fast", "net-slow"],
+                 ("--exclude", "net,slow"): ["net-fast", "untagged"],
+                 ("--exclude-or", "fast"): ["net-slow", "untagged"],
+                 ("--include", "net", "--exclude-or", "slow"): ["net-fast"],
+                 (): ["net-fast", "net-slow", "untagged"]}
+        for args, commands in cases.items():
+            with self.subTest(args=args):
+                out = self.affected(*args)
+                self.assertEqual(out.stdout.splitlines(), self.printed(*commands), out.stderr)
+        out = self.affected("--include-or", "fast,nope")
+        self.assertEqual(out.returncode, 2)
+        self.assertIn("unknown tag(s) nope; known: fast, net, slow", out.stderr)
+
+    def test_all_selects_by_tag_without_a_diff(self):
+        self.tag_rows()
+        self.assertIn("nothing changed", self.affected().stderr)
+        out = self.affected("--all", "--include", "fast")
+        self.assertEqual(out.stdout.splitlines(), self.printed("net-fast", "store-fast"), out.stderr)
+
+    def test_measure_fails_a_quick_row_over_its_budget(self):
+        rows = ["glob\tcommand\ttier\tbudget_s\tplant",
+                "src/*.py\ttrue\ttargeted\t5\t",
+                "src/*.py\tsleep 0.3\tquick\t0.1\t",
+                "src/*.py\tsleep 0.2\tfull\t0.1\t"]
+        (self.root / "harness" / "coverage.tsv").write_text("\n".join(rows) + "\n")
+        out = self.affected("--measure", "--all", "--tier", "full")
+        self.assertEqual(out.returncode, 1, out.stdout + out.stderr)
+        self.assertRegex(out.stdout, r"(?m)^OK \d+\.\d\ds/5s true$")
+        self.assertRegex(out.stdout, r"(?m)^SLOW \d+\.\d\ds/0\.1s sleep 0\.3$")
+        self.assertRegex(out.stdout, r"(?m)^OK \d+\.\d\ds/0\.1s sleep 0\.2 \(over budget\)$")
+        self.assertEqual(len(list((self.root / ".run" / "logs").glob("affected-*/*.warm.log"))), 3)
 
 
 if __name__ == "__main__":

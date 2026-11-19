@@ -1,0 +1,17 @@
+# Registry for scripts/harness-vocab.py: the product's vocabulary and which harness must know each name. Row shapes
+# and what each is held to: the script's header. Tab separated. Samples, commented out: set rows
+# read names from the human repo, one harness row per harness workspace. The gate's vocab stage stays commented until
+# this file has live set and harness rows.
+#
+# exempt   column 4 is the decision behind it, or no-decision when the reason is structural and a reader can verify it.
+# planned  column 4 is a roadmap id; column 5 the scenario owed. Counted as debt by --ratchet, never hidden.
+
+# set	command	src/**/commands.py	^class (\w+)\(Command\)
+# set	message	src/**/messages.py	^class (\w+)\(Message\)
+# set	error	src/**/errors.py	^class (\w+)\(\w*Error\)
+
+# harness	sim	harness/python/sim.py,harness/python/model.py	message,error
+# harness	e2e	harness/e2e/*.py	command,error
+
+# exempt	e2e	command::Ping	no-decision	the e2e runner sends it before every run; a failed probe fails the run
+# planned	e2e	error::LimitExceeded	rm-1	a request over the limit is refused with no side effect

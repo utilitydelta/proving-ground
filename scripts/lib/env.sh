@@ -4,8 +4,8 @@
 #   source "$(dirname "$0")/lib/env.sh"     # sets ROOT, every KEY in project.env, RUN_DIR, PG_TMP and HEAVY_DIR
 #
 # A variable already set in the environment wins over project.env, so a test or a one-off run can point
-# HUMAN_REPO or FACTORY_READ_ONLY elsewhere without editing the file. HUMAN_REPO and LEAD_REPO come back
-# absolute (relative ones resolve against ROOT), whether or not the directory exists.
+# HUMAN_REPO elsewhere without editing the file. HUMAN_REPO and LEAD_WORKTREE come back absolute (relative ones resolve
+# against ROOT), whether or not the directory exists.
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
@@ -23,7 +23,7 @@ load_project_env() {
     for pair in "${saved[@]}"; do
         printf -v "${pair%%=*}" '%s' "${pair#*=}"
     done
-    for key in HUMAN_REPO LEAD_REPO; do
+    for key in HUMAN_REPO LEAD_WORKTREE; do
         [[ -n ${!key:-} && ${!key} != /* ]] && printf -v "$key" '%s' "$ROOT/${!key}"
     done
     RUN_TIMEOUT=${RUN_TIMEOUT:-300}

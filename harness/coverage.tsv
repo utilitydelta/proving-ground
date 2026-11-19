@@ -1,5 +1,7 @@
-glob	command	tier	budget_s	plant
-# src/store/**/*.py	python3 harness/python/test_store.py --tree "$TREE"	targeted	20	harness/python/plants/store-lost-ack.patch
-kvcore.py	TREE="$TREE" python3 -m unittest discover -s examples/kv-python/harness -p 'test_*.py'	targeted	1	examples/kv-python/plants/refuse_torn_tail.patch
-kvcore.py	python3 examples/kv-python/harness/sim.py --tree "$TREE" --seeds 200	targeted	1	examples/kv-python/plants/ack_before_fsync.patch
-kvcore.py	python3 examples/kv-python/harness/sim.py --tree "$TREE" --seeds 2000 --start 200	full	1	examples/kv-python/plants/accept_mid_log_corruption.patch
+glob	command	tier	budget_s	plant	tags
+# One row per harness command a human-repo change should run. Columns and rules: harness/README.md. Samples,
+# commented out; uncomment and edit once the harness exists, with a measured budget_s
+# (scripts/affected.sh --measure) and a plant the row catches. scripts/lint.py --adoption fails while no row is live.
+# src/core/**	python3 harness/python/test_core_props.py --tree "$TREE"	targeted	20	harness/python/plants/double-apply.patch	idempotency,property
+# src/core/**	python3 harness/python/sim.py --tree "$TREE" --seeds 500	quick	60	harness/python/plants/ack-before-durable.patch	state,dst
+# src/**	bash harness/e2e/run.sh "$TREE"	full	600		e2e,contract

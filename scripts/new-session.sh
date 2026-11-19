@@ -3,18 +3,18 @@
 #
 #   scripts/new-session.sh <mode> <slug>
 #
-# Modes (AGENTS.md): watch task factory tend debrief closeoff invariant. N is the highest existing session-vN plus one,
-# picked and claimed under the same lock new-id.sh takes (lib/alloc.sh), so two sessions started together never share
-# an N. Writes goal.md (## Ask, ## Acceptance, ## Delta, ## Weight, ## Builds on), log.md, human.md, report.md,
-# scraps.md, findings/, briefs/, reviews/ and scratch/ (gitignored). Factory mode adds what scripts/factory.sh and the factory
-# skill read: session-state.md, progress.md, units/ and jobs/{pending,running,done}/. Prints the folder.
+# Modes (AGENTS.md): task spike tend closeoff. N is the highest existing session-vN plus one, picked and claimed under
+# the same lock new-id.sh takes (lib/alloc.sh), so two sessions started together never share an N. Writes goal.md,
+# log.md, human.md, report.md, scraps.md, findings/, briefs/, reviews/ and scratch/ (gitignored). A task goal carries
+# ## Simplest alternative and ## Harness impact on top of the shared headings. A spike also gets
+# spikes/<session>/README.md: research code lives and is tracked there, its build output never is. Prints the folder.
 set -euo pipefail
 
 # shellcheck source=lib/env.sh
 source "$(dirname "$0")/lib/env.sh"
 # shellcheck source=lib/alloc.sh
 source "$(dirname "$0")/lib/alloc.sh"
-modes=(watch task factory tend debrief closeoff invariant)
+modes=(task spike tend closeoff)
 (( $# == 2 )) || { sed -n 4p "$0" >&2; exit 2; }
 mode=$1 slug=$2
 [[ " ${modes[*]} " == *" $mode "* ]] || { echo "new-session: mode must be one of: ${modes[*]}" >&2; exit 2; }
@@ -28,10 +28,16 @@ sessions=$ROOT/sessions
 mkdir -p "$sessions"
 take_lock "$sessions" || exit 1
 n=$(( $(highest_number "$sessions" 'session-v#-*') + 1 ))
-dir=$sessions/session-v$n-$mode-$slug
+name=session-v$n-$mode-$slug
+dir=$sessions/$name
 mkdir "$dir"
 mkdir "$dir/findings" "$dir/briefs" "$dir/reviews" "$dir/scratch"
-cat > "$dir/goal.md" <<EOF
+# A task goal commits to a mechanism. Past plain weight, scripts/goal-lint.py refuses it until Simplest alternative
+# names the simplest design inside the walls, with a measured number and the file that measured it. Harness impact
+# lists the harnesses, coverage rows and vocab rows the change must extend.
+task_only=
+if [[ $mode == task ]]; then task_only=$'\n## Simplest alternative\n\n## Harness impact\n'; fi
+cat > "$dir/goal.md" <<GOAL
 # Goal: $slug
 
 ## Ask
@@ -41,28 +47,27 @@ cat > "$dir/goal.md" <<EOF
 ## Delta
 
 ## Weight
-
+$task_only
 ## Builds on
-EOF
+GOAL
 echo "# Log: session-v$n" > "$dir/log.md"
 echo "# Human: session-v$n" > "$dir/human.md"
 echo "# Report: session-v$n" > "$dir/report.md"
 echo "# Scraps: session-v$n" > "$dir/scraps.md"
 
-if [[ $mode == factory ]]; then
-    head_of() { [[ -n $1 ]] && git -C "$1" rev-parse --short HEAD 2> /dev/null || echo none; }
-    cat > "$dir/session-state.md" <<EOF
-Status: building
-human head: $(head_of "$HUMAN_REPO")
-lead head: $(head_of "${LEAD_REPO:-}")
+if [[ $mode == spike ]]; then
+    spike=$ROOT/spikes/$name
+    mkdir -p "$spike"
+    cat > "$spike/README.md" <<SPIKE
+# Spike: $slug
 
-## Queue
+## Question
 
-## Waiting
+## Answer
 
-## Done
-EOF
-    echo "# Progress: session-v$n" > "$dir/progress.md"
-    mkdir -p "$dir/units" "$dir/jobs/pending" "$dir/jobs/running" "$dir/jobs/done"
+## Evidence
+
+## Decisions
+SPIKE
 fi
 echo "$dir"

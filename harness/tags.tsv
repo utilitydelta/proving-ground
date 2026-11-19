@@ -1,0 +1,15 @@
+tag	meaning
+# The closed tag vocabulary of harness/coverage.tsv: scripts/lint.py refuses a row's tag that is not listed here, and
+# scripts/affected.sh refuses an unknown tag in a selector. Kebab-case. Tag what a row grades (the area of the product)
+# and how (the kind of harness), so a change can pick rows by meaning: --include-or idempotency,state. Samples,
+# commented out; uncomment the ones the coverage rows use and add your own.
+# interface	the product's public surface: inputs, outputs and resulting state
+# state	what persists: writes, recovery, format changes
+# idempotency	a retried or duplicated request does the work once
+# access	who may do what
+# property	property tests over one function's input space
+# dst	the seeded simulator: reference model, faults at the seam, history checker
+# fuzz	dishonest input against anything that decodes
+# e2e	the deployed shape, every part together
+# contract	a public interface or format held against its spec
+# chaos	real faults on a running system

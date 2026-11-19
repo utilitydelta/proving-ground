@@ -1,11 +1,12 @@
 # Session scratch: experiments and run output, never committed (the pre-commit hook refuses it too).
 sessions/*/scratch/
-# Raw factory iteration transcripts stay local; units/ records carry what the human reads.
-sessions/*/iterations/
-# Factory job state while a runner lives; finished jobs (done/) are evidence and get committed.
-sessions/*/jobs/running/
-sessions/*/jobs/busy-until
-sessions/*/STOP
+# Spike code is tracked under spikes/<session>/; its build output never is.
+spikes/**/target/
+spikes/**/node_modules/
+spikes/**/bin/
+spikes/**/obj/
+spikes/**/__pycache__/
+spikes/**/.venv/
 # scripts/run.sh heavy-run slots and other per-machine runtime state.
 .run/
 __pycache__/

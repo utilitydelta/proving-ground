@@ -6,9 +6,9 @@
 #
 #   -t  hard timeout, default RUN_TIMEOUT (project.env). Past RUN_TIMEOUT the run is heavy: refused without -H. Past
 #       HEAVY_TIMEOUT_MAX it is refused outright.
-#   -H  heavy run (sweep, fuzz, proof, mutants, full suite, factory job): takes one of HEAVY_JOBS slots in HEAVY_DIR
-#       (machine-wide, lib/env.sh), exit 75 when all are busy. A heavy run started inside a heavy run (a factory job
-#       calling the full gate) shares its parent's slot through RUN_HEAVY_SLOT instead of waiting on itself.
+#   -H  heavy run (sweep, fuzz, proof, mutants, full suite): takes one of HEAVY_JOBS slots in HEAVY_DIR
+#       (machine-wide, lib/env.sh), exit 75 when all are busy. A heavy run started inside a heavy run (the full gate
+#       run as a heavy job) shares its parent's slot through RUN_HEAVY_SLOT instead of waiting on itself.
 #   -l  write stdout and stderr to LOGFILE only; it must not exist yet, so two runs never share a log. Without -l the
 #       output goes to the terminal and to RUN_DIR/logs/run-<time>-<pid>.log.
 #

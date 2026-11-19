@@ -8,13 +8,15 @@
 Checks:
   - INDEX.md: session lines (in `## Sessions`, naming a session-vN-...) over 150 characters, any other line over 400
   - .claude/skills/*/SKILL.md over 120 lines or 12 KB (a skill that long gets skimmed; detail goes in references/)
-  - untracked files loose at the repo root, outside ROOT_ALLOWED
+  - untracked files loose at the repo root, outside ROOT_ALLOWED; directories at the root outside ROOT_DIRS
+  - spikes/<session>/: a README.md with `## Question`, `## Answer`, `## Evidence` and `## Decisions`
   - sessions/*/scratch plus .run/ over SCRATCH_BUDGET from project.env (summed in Python: no du, so it runs on macOS)
   - scripts/decisions.py check, scripts/risks.py check and scripts/findings.py check
-  - harness/coverage.tsv: exists with at least one data row; every row has a known tier, a numeric budget_s, a
-    command that reads $TREE (or ${TREE}) and does not wrap scripts/run.sh, and a plant column that is empty or an
-    existing patch path; every harness/**/plants/*.patch and examples/*/plants/*.patch that no row names has a
-    `# check:` line (a row's plant is graded by the row's command, scripts/coverage-plants.sh)
+  - harness/coverage.tsv: exists; every data row has a known tier, a numeric budget_s, a command that reads $TREE
+    (or ${TREE}) and does not wrap scripts/run.sh, and a plant column that is empty or an existing patch path, and an
+    optional sixth column of tags, each listed in harness/tags.tsv (tag, meaning: one row per tag, no duplicate, a
+    meaning given); every harness/**/plants/*.patch that no row names has a `# check:` line (a row's plant is graded
+    by the row's command, scripts/coverage-plants.sh). A header-only table passes here; --adoption refuses it.
   - frozen sessions: a session whose line is in HEAD's INDEX `## Sessions` has been through `finish`. From the commit
     that added its INDEX line to the working tree (later commits, staged, unstaged and untracked alike, so a
     `--no-verify` commit is caught at the next lint) it may change only `status:` and `adopted_in:` lines in
@@ -22,13 +24,9 @@ Checks:
     -U0 diff, so a hand-crafted change can pass. Outside a git checkout of this repo (a `git archive` copy) it prints
     a SKIP line on stderr.
 
-Adoption (--adoption): HUMAN_REPO exists and no longer points into examples/; every AGENTS.md `## Project` line is
-filled (no <...> placeholder); docs/workload-shapes.md exists without its EXAMPLE ROW marker, or the Workload shapes
-line says none; docs/ARCHITECTURE.md's Gate row no longer says Stub; no non-comment line of scripts/gate.sh mentions
-examples/kv-python; once HUMAN_REPO is out of examples/, no line outside examples/ refers to the example
-(`examples/`, `kv-python`, `kv-example`), except comment lines in non-Markdown files, the README's `## Adopting it`
-section, sessions/, scripts/lint.py and scripts/test_*; `git remote get-url origin` is not TEMPLATE_ORIGIN
-(project.env).
+Adoption (--adoption): HUMAN_REPO is a directory and not the shipped placeholder; every AGENTS.md `## Project` line is
+filled (no <...> placeholder); harness/coverage.tsv has a data row; scripts/gate.sh has a live (uncommented) stage line
+between its ADOPT markers; `git remote get-url origin` is not TEMPLATE_ORIGIN (project.env).
 
 PROJECT_ROOT overrides the repo root (tests).
 """
@@ -45,14 +43,17 @@ SESSION_LINE_MAX = 150
 SKILL_LINES_MAX = 120
 SKILL_BYTES_MAX = 12 * 1024
 ROOT_ALLOWED = {"README.md", "AGENTS.md", "CLAUDE.md", "INDEX.md", "project.env", ".gitignore", "LICENSE"}
+ROOT_DIRS = {".agents", ".claude", ".git", ".run", "baselines", "decisions", "docs", "harness", "risks", "scripts",
+             "sessions", "spikes"}
+SPIKE_HEADINGS = ("## Question", "## Answer", "## Evidence", "## Decisions")
+HUMAN_PLACEHOLDER = "../your-product"
+STAGE_LINE = re.compile(r"^\s*stage\s")
 UNITS = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
 SESSION_NAME = re.compile(r"session-v\d+-[a-z]+-[a-z0-9-]*[a-z0-9]")
 PLACEHOLDER = re.compile(r"<[^<>\n]+>")
 TIERS = ("probe", "targeted", "quick", "harness", "full")
-EXAMPLE_MARKER = "EXAMPLE ROW"
-EXAMPLE_REF = re.compile(r"examples/|kv-example|kv-python")
-EXAMPLE_EXEMPT = {"scripts/lint.py"}
 TREE_REF = re.compile(r"\$TREE\b|\$\{TREE\}")
+TAG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
 def project_env(root):
@@ -133,6 +134,29 @@ def loose_files(root):
             for name in (listed or "").splitlines() if "/" not in name and name not in ROOT_ALLOWED]
 
 
+def loose_dirs(root):
+    """Directories at the root that hold tracked or untracked-not-ignored files, outside ROOT_DIRS."""
+    listed = git(root, "ls-files", "-co", "--exclude-standard")
+    tops = {name.split("/", 1)[0] for name in (listed or "").splitlines() if "/" in name and (root / name).exists()}
+    return [f"{name}/: directory at the repo root outside {', '.join(sorted(ROOT_DIRS))}; research code goes in "
+            "spikes/<session>/" for name in sorted(tops - ROOT_DIRS)]
+
+
+def spikes(root):
+    out = []
+    for folder in sorted(p for p in (root / "spikes").glob("*") if p.is_dir()):
+        readme = folder / "README.md"
+        rel = readme.relative_to(root)
+        if not readme.is_file():
+            out.append(f"{rel}: missing; a spike says its question, answer, evidence and decisions")
+            continue
+        lines = {line.strip() for line in readme.read_text(errors="replace").splitlines()}
+        missing = [h for h in SPIKE_HEADINGS if h not in lines]
+        if missing:
+            out.append(f"{rel}: no {', '.join(missing)}")
+    return out
+
+
 def tree_bytes(path):
     total = 0
     for dirpath, _dirs, files in os.walk(path):
@@ -172,21 +196,46 @@ def registers(root):
     return out
 
 
+def tag_vocabulary(root):
+    """(tags, problems) from harness/tags.tsv; tags is None when the file is missing."""
+    path = root / "harness" / "tags.tsv"
+    if not path.is_file():
+        return None, []
+    tags, out = set(), []
+    for n, line in enumerate(path.read_text().splitlines(), 1):
+        if n == 1 or not line.strip() or line.startswith("#"):
+            continue
+        cols = line.split("\t")
+        if len(cols) != 2 or not TAG.fullmatch(cols[0]) or not cols[1].strip():
+            out.append(f"harness/tags.tsv:{n}: expected a kebab-case tag, a tab and its meaning")
+        elif cols[0] in tags:
+            out.append(f"harness/tags.tsv:{n}: tag {cols[0]} listed twice")
+        tags.add(cols[0])
+    return tags, out
+
+
 def coverage(root):
     table = root / "harness" / "coverage.tsv"
     if not table.is_file():
         return ["harness/coverage.tsv: missing; the harness tier grades its rows (header: glob, command, tier, "
-                "budget_s, plant)"]
-    out, data, referenced = [], 0, set()
+                "budget_s, plant, tags)"]
+    vocab, out = tag_vocabulary(root)
+    referenced = set()
     for n, line in enumerate(table.read_text().splitlines(), 1):
         if n == 1 or not line.strip() or line.startswith("#"):
             continue
-        data += 1
         cols = line.split("\t")
-        if len(cols) != 5:
-            out.append(f"harness/coverage.tsv:{n}: {len(cols)} columns, expected glob, command, tier, budget_s, plant")
+        if len(cols) not in (5, 6):
+            out.append(f"harness/coverage.tsv:{n}: {len(cols)} columns, expected glob, command, tier, budget_s, plant "
+                       "and optional tags")
             continue
-        _glob, command, tier, budget, plant = cols
+        _glob, command, tier, budget, plant = cols[:5]
+        tags = [t.strip() for t in cols[5].split(",") if t.strip()] if len(cols) == 6 else []
+        if tags and vocab is None:
+            out.append(f"harness/coverage.tsv:{n}: tags {','.join(tags)} but no harness/tags.tsv to define them")
+        unknown = [t for t in tags if vocab is not None and t not in vocab]
+        if unknown:
+            out.append(f"harness/coverage.tsv:{n}: tag(s) {', '.join(unknown)} not in harness/tags.tsv")
         if not TREE_REF.search(command):
             out.append(f"harness/coverage.tsv:{n}: command does not read $TREE; a fixed path grades the live tree, "
                        "never the snapshot or the planted copy")
@@ -200,10 +249,7 @@ def coverage(root):
             out.append(f"harness/coverage.tsv:{n}: budget_s {budget!r} is not a measured number of seconds")
         if plant.strip() and not (plant.strip().endswith(".patch") and (root / plant.strip()).is_file()):
             out.append(f"harness/coverage.tsv:{n}: plant {plant!r} is not an existing .patch path")
-    if not data:
-        out.append("harness/coverage.tsv: no data rows; every harness lands with a row (the template ships the "
-                   "example's)")
-    patches = sorted(root.glob("harness/**/plants/*.patch")) + sorted(root.glob("examples/*/plants/*.patch"))
+    patches = sorted(root.glob("harness/**/plants/*.patch"))
     for patch in patches:
         if patch.resolve() in referenced:
             continue
@@ -290,71 +336,38 @@ def template_origin(root, env):
     return None
 
 
-def repo_files(root):
-    """Tracked and untracked-not-ignored files, relative to root; a plain walk outside git."""
-    listed = git(root, "ls-files", "-co", "--exclude-standard")
-    if listed is not None:
-        return sorted(set(listed.splitlines()))
-    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and ".git" not in p.parts)
+def coverage_rows(root):
+    table = root / "harness" / "coverage.tsv"
+    lines = table.read_text().splitlines()[1:] if table.is_file() else []
+    return [line for line in lines if line.strip() and not line.startswith("#")]
 
 
-def example_references(root):
-    """Non-comment lines outside examples/ that still point at the worked example. Exempt: the README's
-    `## Adopting it` steps, this script and the tooling tests (they carry example paths as fixtures)."""
-    out = []
-    for rel in repo_files(root):
-        if rel.startswith(("examples/", ".run/", "sessions/")) or rel in EXAMPLE_EXEMPT \
-                or (rel.startswith("scripts/test_") and "/" not in rel[len("scripts/"):]):
-            continue
-        try:
-            lines = (root / rel).read_text(encoding="utf-8").splitlines()
-        except (UnicodeDecodeError, OSError):
-            continue
-        heads = headings_by_line("\n".join(lines))
-        for n, line in enumerate(lines, 1):
-            if not EXAMPLE_REF.search(line):
-                continue
-            if not rel.endswith(".md") and line.lstrip().startswith("#"):
-                continue
-            if rel == "README.md" and heads[n] == "## Adopting it":
-                continue
-            out.append(f"{rel}:{n}: references examples/ or the kv example; point it at the project's own harness")
-    return out
+def gate_stages(root):
+    """Live stage lines between scripts/gate.sh's ADOPT markers."""
+    gate = root / "scripts" / "gate.sh"
+    text = gate.read_text() if gate.is_file() else ""
+    m = re.search(r"^# ADOPT: product stages below\.(.*?)^# ADOPT: product stages above\.", text, re.M | re.S)
+    return [line for line in (m.group(1) if m else "").splitlines() if STAGE_LINE.match(line)]
 
 
 def adoption(root, env):
     out = []
     human = env.get("HUMAN_REPO", "")
     path = pathlib.Path(human if os.path.isabs(human) else root / human) if human else None
-    if path is None or not path.is_dir():
+    if human == HUMAN_PLACEHOLDER:
+        out.append(f"HUMAN_REPO is still the placeholder {human}; point project.env at the human repo")
+    elif path is None or not path.is_dir():
         out.append(f"HUMAN_REPO {human!r} is not a directory; point project.env at the human repo")
-    elif path.resolve().is_relative_to((root / "examples").resolve()):
-        out.append(f"HUMAN_REPO still points into examples/ ({human}); point project.env at the human repo")
     agents = root / "AGENTS.md"
     lines = agents.read_text().splitlines() if agents.is_file() else []
-    project = section(lines, "## Project")
-    for n, line in project:
+    for n, line in section(lines, "## Project"):
         m = PLACEHOLDER.search(line)
         if m:
             out.append(f"AGENTS.md:{n}: ## Project still holds template text {m.group(0)}")
-    workload = [line for _n, line in project if "workload shapes" in line.lower()]
-    shapes = root / "docs" / "workload-shapes.md"
-    says_none = any("none" in line.lower() and not PLACEHOLDER.search(line) for line in workload)
-    if not shapes.is_file() and not says_none:
-        out.append("docs/workload-shapes.md missing and AGENTS.md ## Project does not say workload shapes: none")
-    elif shapes.is_file() and EXAMPLE_MARKER in shapes.read_text() and not says_none:
-        out.append(f"docs/workload-shapes.md still holds its {EXAMPLE_MARKER} marker; write real shapes or say none")
-    arch = root / "docs" / "ARCHITECTURE.md"
-    for n, line in enumerate(arch.read_text().splitlines() if arch.is_file() else [], 1):
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
-        if len(cells) >= 3 and cells[0] == "Gate" and "Stub" in cells[2]:
-            out.append(f"docs/ARCHITECTURE.md:{n}: Gate row still says Stub; describe the project's gate stages")
-    gate = root / "scripts" / "gate.sh"
-    for n, line in enumerate(gate.read_text().splitlines() if gate.is_file() else [], 1):
-        if "examples/kv-python" in line and not line.lstrip().startswith("#"):
-            out.append(f"scripts/gate.sh:{n}: still runs examples/kv-python; write the project's product stages")
-    if path is not None and path.is_dir() and not path.resolve().is_relative_to((root / "examples").resolve()):
-        out += example_references(root)
+    if not coverage_rows(root):
+        out.append("harness/coverage.tsv: no data rows; every harness lands with a row and a plant it catches")
+    if not gate_stages(root):
+        out.append("scripts/gate.sh: no live stage between the ADOPT markers; add the product's stages")
     url = template_origin(root, env)
     if url:
         out.append(f"git origin {url} is the template (TEMPLATE_ORIGIN); point origin at the project's own repo")
@@ -366,8 +379,8 @@ def main(args):
     if "--adoption" in args:
         errors, warnings = adoption(ROOT, env), []
     else:
-        errors = (index_lines(ROOT) + skills(ROOT) + loose_files(ROOT) + registers(ROOT) + coverage(ROOT)
-                  + frozen_sessions(ROOT))
+        errors = (index_lines(ROOT) + skills(ROOT) + loose_files(ROOT) + loose_dirs(ROOT) + spikes(ROOT)
+                  + registers(ROOT) + coverage(ROOT) + frozen_sessions(ROOT))
         warnings = []
         (warnings if "--cheap" in args else errors).extend(scratch(ROOT, env))
     for w in warnings:

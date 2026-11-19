@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# scripts/gate.sh in a throwaway clone whose ADOPT block holds fixture stages: a declared -t stays the cap at the full
+# scripts/gate.sh in a throwaway clone, first as shipped (no product stage: exit 0 on lint alone), then with fixture
+# stages in its ADOPT block: a declared -t stays the cap at the full
 # tier, a FAIL prints its run.sh verdict line once, and stages run the committed snapshot's scripts/run.sh, so an
 # uncommitted tooling edit cannot change a verdict. RUN_DIR, PG_TMP and HEAVY_DIR are temp.
 #
@@ -20,17 +21,28 @@ mkdir -p "$clone"
 (cd "$src" && git ls-files -co --exclude-standard -z \
     | while IFS= read -r -d '' f; do [[ -e $f ]] && printf '%s\0' "$f"; done | tar --null -T - -cf -) \
     | tar -C "$clone" -xf -
+# The template as shipped: no product stage, so lint alone decides the tier and it exits 0.
+git -C "$clone" init -q && git -C "$clone" add -A \
+    && git -C "$clone" -c user.name=t -c user.email=t@t commit -qm shipped || fail "shipped commit"
+mkdir -p "$t/plain"; echo x > "$t/plain/f"
+out=$("$clone/scripts/gate.sh" "$t/plain" quick 2> "$t/stderr"); rc=$?
+(( rc == 0 )) && grep -qE '^OK lint ' <<< "$out" && [[ $(tail -n 1 <<< "$out") == "GATE OK (quick: 1 stages, "* ]] \
+    && grep -q 'no product stage runs at tier quick' "$t/stderr" || fail "shipped gate: exit $rc: $out $(cat "$t/stderr")"
+rm -r -- "$clone/.git"
+pass
+
 python3 - "$clone/scripts/gate.sh" <<'PY'
-import re, sys
+import sys
 path = sys.argv[1]
 text = open(path).read()
 stages = ("stage slow quick -t 2 -- sleep 6\n"
           "stage bad quick -- false\n"
           "stage good quick -- true\n")
-new, n = re.subn(r"(# ADOPT: product stages below\..*?\n)(?:(?!# ADOPT).*\n)*?(# ADOPT: product stages above\.)",
-                 lambda m: m.group(1) + stages + m.group(2), text, flags=re.S)
-assert n == 1, "no ADOPT block"
-open(path, "w").write(new)
+lines = text.splitlines(keepends=True)
+below = [i for i, line in enumerate(lines) if line.startswith("# ADOPT: product stages below.")]
+above = [i for i, line in enumerate(lines) if line.startswith("# ADOPT: product stages above.")]
+assert len(below) == 1 and len(above) == 1 and below[0] < above[0], "no ADOPT block"
+open(path, "w").write("".join(lines[:below[0] + 1]) + stages + "".join(lines[above[0]:]))
 PY
 grep -q '^stage slow quick -t 2 -- sleep 6$' "$clone/scripts/gate.sh" || fail "fixture block not written"
 git -C "$clone" init -q && git -C "$clone" add -A \

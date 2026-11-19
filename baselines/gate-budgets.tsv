@@ -1,0 +1,6 @@
+# Stage budgets for scripts/gate.sh, tab separated: stage, tier (or * for every tier), seconds, cpu|wall, reason, date.
+# A stage that passes in more is SLOW and the gate is red. cpu is user plus system time of the stage's processes and
+# holds still under machine load; wall is for stages that mostly wait. A stage with no row is unjudged time, which
+# `scripts/gate_ledger.py check` refuses until it gets a row or an owed waiver. Rows come from a measured green full
+# run (`scripts/gate_ledger.py seed-budgets --reason <why> >> baselines/gate-budgets.tsv`), never a guess; a raise is a
+# diff line with its reason. Rows are this machine's: re-seed after adoption or a move.

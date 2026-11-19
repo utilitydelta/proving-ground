@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse guards behind scripts/hooks/no-rm-rf.sh and guard-human-repo.sh. Best effort: they catch
-slips, not adversaries. The factory jail (scripts/factory.sh, bwrap read-only mounts) is the hard boundary.
+slips, not adversaries. Branch protection on the human's remote is the hard boundary.
 
   shell_guard.py no-rm-rf     Bash
   shell_guard.py human-repo   Edit, Write, MultiEdit, NotebookEdit, Bash
 
 stdin is the hook JSON ({"tool_name", "tool_input", "cwd"}). Exit 0 allows; exit 2 refuses with the reason on stderr.
 Fails closed (exit 2): stdin empty or not a JSON object, tool_input missing, and for human-repo a HUMAN_REPO that is
-unset or empty (the environment wins, else project.env; relative to this repo's root).
+unset or empty (the environment wins, else project.env; relative to this repo's root). LEAD_WORKTREE and LEAD_BRANCH
+come from the same places.
 
 no-rm-rf refuses rm -r/-R/--recursive, find -delete or -exec/-execdir/-ok rm, rsync --delete* (its destination) and
 git clean without -n/--dry-run (its paths, else where it runs), unless every target is a literal path resolving
 inside <root>/sessions/<session>/scratch, <root>/.run/tmp or <root>/.run/out. A target holding $, `, a glob or ~ is
 refused, and so is any xargs rm.
 
-human-repo refuses when the path resolves under HUMAN_REPO:
+human-repo refuses when the path resolves under HUMAN_REPO and not under LEAD_WORKTREE (a worktree may sit inside it):
   - Edit/Write/MultiEdit/NotebookEdit file_path or notebook_path (realpath)
   - redirects > and >>, tee operands, dd of=
   - sed -i, perl -i, awk/gawk -i inplace on any operand
@@ -22,7 +23,19 @@ human-repo refuses when the path resolves under HUMAN_REPO:
   - cp/install destination (last operand or -t), rsync destination; tar -C (else the cwd) when extracting; unzip -d
     (else the cwd) unless listing or testing; patch -d (else the cwd) unless --dry-run
   - git anything but reads, with global options peeled (-C, -c, --git-dir, --work-tree, --no-pager, -P, ...)
+  - except `git worktree add <LEAD_WORKTREE>` checking out or creating LEAD_BRANCH: the one-time lead setup
 Allowed: reading the human repo and running tests or tools in it (python, pytest, go test, npm test, cargo test).
+
+Lead: LEAD_WORKTREE is a worktree of HUMAN_REPO on LEAD_BRANCH. Files there are the agents' to write, and git there
+too, except what would move a branch other than LEAD_BRANCH (the refs are the human repo's) or take the worktree off it:
+  - checkout/switch to anything but LEAD_BRANCH, or with -b/-B/-c/-C/--orphan/--detach (checkout with -- restores
+    paths and is allowed)
+  - branch -f on another branch; -d/-D/-m/-M/-c/-C naming one
+  - push --all/--mirror/--tags/--delete/--prune, or a refspec whose destination is not LEAD_BRANCH or HEAD
+  - rebase --update-refs, or naming a branch to rebase other than LEAD_BRANCH (`git rebase main` rebases lead: fine)
+  - fetch/pull with a src:dst refspec whose dst is not LEAD_BRANCH
+  - update-ref on another ref; symbolic-ref HEAD pointed elsewhere
+With LEAD_WORKTREE set and LEAD_BRANCH empty, every branch counts as another branch.
 Build output is scripts/run.sh's job (out-of-tree caches) and the gate's (snapshots), not this hook's.
 
 Parsing: shlex, split at ; && || | & ( ) and newlines; wrappers peeled (sudo, env, nice, timeout, nohup, command,
@@ -189,14 +202,105 @@ def git_parse(argv, cwd):
     return rest, [where, *places]
 
 
-def git_problem(argv, cwd, hr):
+def git_operands(args, valued=()):
+    """Operands of a git subcommand's args, skipping option values; everything after -- is an operand too."""
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return out + args[i + 1:]
+        if a.startswith("-"):
+            i += 2 if a in valued else 1
+            continue
+        out.append(a)
+        i += 1
+    return out
+
+
+def short_ref(ref):
+    return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
+
+
+def lead_git_problem(rest, branch):
+    """Why a git subcommand run in the lead worktree would move a branch other than LEAD_BRANCH, or None."""
+    sub, args = rest[0], rest[1:]
+    flags = {a.split("=", 1)[0] for a in args if a.startswith("-")}
+    ours = (lambda ref: branch is not None and short_ref(ref) == branch)
+    if sub in ("checkout", "switch"):
+        if sub == "checkout" and "--" in args:
+            return None
+        if "-" in args:
+            return f"git {sub} -: the lead worktree stays on LEAD_BRANCH"
+        if flags & {"-b", "-B", "-c", "-C", "--orphan", "--detach", "-d"}:
+            return f"git {sub} {' '.join(sorted(flags))} takes the lead worktree off LEAD_BRANCH"
+        ops = git_operands(args, {"--conflict", "-t", "--track"})
+        return f"git {sub} {ops[0]}: the lead worktree stays on LEAD_BRANCH" if ops and not ours(ops[0]) else None
+    if sub == "branch":
+        ops = git_operands(args, {"-u", "--set-upstream-to", "--sort", "--format", "--points-at", "--contains",
+                                  "--merged", "--no-merged"})
+        if flags & {"-f", "--force"} and ops and not ours(ops[0]):
+            return f"git branch -f {ops[0]}: moves a branch that is not LEAD_BRANCH"
+        if flags & {"-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy"} and \
+                any(not ours(o) for o in ops):
+            return "git branch delete, rename or copy on a branch that is not LEAD_BRANCH"
+        return None
+    if sub == "push":
+        bad = flags & {"--all", "--branches", "--mirror", "--tags", "--delete", "-d", "--prune"}
+        if bad:
+            return f"git push {' '.join(sorted(bad))} reaches past LEAD_BRANCH"
+        for spec in git_operands(args, {"-o", "--push-option", "--repo", "--receive-pack", "--exec"})[1:]:
+            src, _, dst = spec.lstrip("+").partition(":")
+            dst = dst if ":" in spec else src
+            if not src or not (ours(dst) or dst == "HEAD"):
+                return f"git push {spec}: only LEAD_BRANCH is pushed from the lead worktree"
+        return None
+    if sub == "rebase":
+        if "--update-refs" in flags:
+            return "git rebase --update-refs moves branches other than LEAD_BRANCH"
+        ops = git_operands(args, {"--onto", "-s", "--strategy", "-X", "--strategy-option", "-x", "--exec"})
+        return f"git rebase of {ops[1]}: only LEAD_BRANCH is rebased" if len(ops) > 1 and not ours(ops[1]) else None
+    if sub in ("fetch", "pull"):
+        for spec in git_operands(args, {"-o", "--server-option", "--depth", "--upload-pack", "-j", "--jobs"})[1:]:
+            dst = spec.lstrip("+").partition(":")[2]
+            if dst and not ours(dst):
+                return f"git {sub} {spec}: writes a branch that is not LEAD_BRANCH"
+        return None
+    if sub == "update-ref":
+        ops = git_operands(args, {"-m"})
+        return f"git update-ref {ops[0]}: only LEAD_BRANCH moves" if ops and not ours(ops[0]) else None
+    if sub == "symbolic-ref":
+        ops = git_operands(args, {"-m"})
+        if len(ops) > 1 and not ours(ops[1]):
+            return f"git symbolic-ref {ops[0]} {ops[1]}: the lead worktree stays on LEAD_BRANCH"
+    return None
+
+
+def lead_setup(rest, cwd, bounds):
+    """`git worktree add <LEAD_WORKTREE> ...` that checks out or creates LEAD_BRANCH: the one-time lead setup."""
+    if len(rest) < 2 or rest[:2] != ["worktree", "add"] or not bounds.lead or not bounds.branch:
+        return False
+    args = rest[2:]
+    made = option_value(args, "-b", "-B")
+    ops = git_operands(args, {"-b", "-B", "--reason"})
+    if not ops or resolve(ops[0], cwd) != bounds.lead:
+        return False
+    return made == bounds.branch if made is not None else (len(ops) > 1 and short_ref(ops[1]) == bounds.branch)
+
+
+def git_problem(argv, cwd, bounds):
     rest, places = git_parse(argv, cwd)
-    if not rest or not any(inside(p, hr) for p in places):
+    if not rest:
+        return None
+    if not any(bounds.human(p) for p in places):
+        if bounds.lead and any(inside(p, bounds.lead) for p in places):
+            return lead_git_problem(rest, bounds.branch)
+        return None
+    if lead_setup(rest, places[0], bounds):
         return None
     sub, args = rest[0], set(rest[1:])
     if sub == "archive":
         out = option_value(rest, "-o", "--output")
-        return "git archive -o into the human repo" if out and inside(resolve(out, cwd), hr) else None
+        return "git archive -o into the human repo" if out and bounds.human(resolve(out, cwd)) else None
     if sub in GIT_READ:
         return None
     if sub == "config" and not GIT_CONFIG_WRITE & args and (GIT_CONFIG_GET & args or len(operands(rest)) == 1):
@@ -207,9 +311,19 @@ def git_problem(argv, cwd, hr):
     return f"git {sub} in the human repo"
 
 
-def human_check(hr):
+class Bounds:
+    """HUMAN_REPO, and the lead worktree carved out of it: human(path) is True only for the human's own files."""
+
+    def __init__(self, hr, lead, branch):
+        self.hr, self.lead, self.branch = hr, lead, branch
+
+    def human(self, path):
+        return inside(path, self.hr) and not (self.lead and inside(path, self.lead))
+
+
+def human_check(bounds):
     def under(path, cwd):
-        return not path.startswith("/dev/") and inside(resolve(path, cwd), hr)
+        return not path.startswith("/dev/") and bounds.human(resolve(path, cwd))
 
     def check(argv, writes, cwd):
         if any(under(w, cwd) for w in writes):
@@ -239,7 +353,7 @@ def human_check(hr):
             return "patch in the human repo"
         if name == "dd" and any(a.startswith("of=") and under(a[3:], cwd) for a in argv[1:]):
             return "dd of= into the human repo"
-        return git_problem(argv, cwd, hr) if name == "git" else None
+        return git_problem(argv, cwd, bounds) if name == "git" else None
     return check
 
 
@@ -280,15 +394,21 @@ def rm_check(argv, _writes, cwd):
     return next((f"recursive delete of {why}" for t in targets if (why := deletable(t, cwd))), None)
 
 
-def human_repo():
-    value = os.environ.get("HUMAN_REPO")
+def setting(key):
+    """KEY from the environment, else project.env; None when unset or empty."""
+    value = os.environ.get(key)
     if value is None:
         try:
             with open(os.path.join(ROOT, "project.env")) as f:
                 value = next((m.group(1).strip().strip("'\"") for line in f
-                              if (m := re.match(r"^HUMAN_REPO=(.*)$", line.strip()))), None)
+                              if (m := re.match(rf"^{key}=(.*)$", line.strip()))), None)
         except OSError:
             value = None
+    return value or None
+
+
+def setting_path(key):
+    value = setting(key)
     if not value:
         return None
     value = value.replace("$HOME", os.environ.get("HOME", ""))
@@ -303,21 +423,27 @@ def judge(mode, data):
         why = walk(tool_input.get("command") or "", cwd, rm_check, lambda t, _env: t)
         return why and (f"no-rm-rf: refused: {why}. Delete only literal paths inside {ROOT}/sessions/<session>/scratch/"
                         " or .run/tmp/, .run/out/ (scripts/clean-tmp.sh clears .run); mktemp -d a fresh dir instead.")
-    hr = human_repo()
+    hr = setting_path("HUMAN_REPO")
     if not hr:
         return "guard-human-repo: refused: HUMAN_REPO is unset or empty (environment or project.env); failing closed"
+    bounds = Bounds(hr, setting_path("LEAD_WORKTREE"), setting("LEAD_BRANCH"))
     tool = data.get("tool_name") or ""
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         target = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-        why = f"{tool} on {target}" if target and inside(resolve(target, cwd), hr) else None
+        why = f"{tool} on {target}" if target and bounds.human(resolve(target, cwd)) else None
     else:
         def expand(token, env):
-            for k, v in {**env, "HUMAN_REPO": hr, "HOME": os.environ.get("HOME", "")}.items():
+            known = {"HUMAN_REPO": hr, "LEAD_WORKTREE": bounds.lead or "", "HOME": os.environ.get("HOME", "")}
+            for k, v in {**env, **known}.items():
                 token = re.sub(r"\$\{?" + re.escape(k) + r"\}?(?!\w)", lambda _m, v=v: v, token)
             return os.path.expanduser(token)
-        why = walk(tool_input.get("command") or "", cwd, human_check(hr), expand)
+        why = walk(tool_input.get("command") or "", cwd, human_check(bounds), expand)
+    if why and "LEAD_BRANCH" in why:
+        return (f"guard-human-repo: refused: {why}. The lead worktree's refs are the human repo's: agents move "
+                f"LEAD_BRANCH ({bounds.branch or 'unset'}) and nothing else. `git restore` puts files back.")
     return why and (f"guard-human-repo: refused: {why}. {hr} is the human's (HUMAN_REPO): read, build and test it, "
-                    "never write it. Copy what you need into the session's scratch/ and edit the copy.")
+                    "never write it. Build ahead in LEAD_WORKTREE when lead is set, else copy into the session's "
+                    "scratch/ and edit the copy.")
 
 
 def main(mode):

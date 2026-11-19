@@ -1,6 +1,6 @@
 # Risks
 
-One file per scenario, `RNNN-<slug>.md`, written by `scripts/new-id.sh risk <slug> [session-dir]`. Thresholds and controls: `AGENTS.md` Risks. `scripts/risks.py check` lints scores and controls; `open` lists what needs a control or the human's acceptance. A filled-in example: `examples/kv-python/sample-records/`.
+One file per scenario, `RNNN-<slug>.md`, written by `scripts/new-id.sh risk <slug> [session-dir]`. Thresholds and controls: `AGENTS.md` Risks. `scripts/risks.py check` lints scores and controls; `open` lists what needs a control or the human's acceptance.
 
 A finding is a defect in human code; a risk is a scenario the design must answer, with a control or without one.
 

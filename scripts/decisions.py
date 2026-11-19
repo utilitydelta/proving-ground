@@ -2,7 +2,7 @@
 """List and lint the decision register in decisions/.
 
   scripts/decisions.py                    every decision, one line each
-  scripts/decisions.py provisional        decided by bot or human-asked: what close-off and debrief walk
+  scripts/decisions.py provisional        decided by bot or human-asked: what close-off walks
   scripts/decisions.py open               open and deferred, with their triggers
   scripts/decisions.py touches <text>     decisions whose touches contains <text>
   scripts/decisions.py trigger <text>     decisions whose revisit_when contains <text>

@@ -3,15 +3,18 @@
 # adopter's or the example's gate) and the stage clock.
 #
 #   verdict_of <rc> [usage-is-blind]   prints OK, FAIL or BLIND
+#   judge <verdict> <measured> [budget] prints SLOW for an OK over its budget, else <verdict> unchanged
 #   now                                 seconds since the epoch, two decimals where the shell allows (EPOCHREALTIME)
 #   secs <start> <end>                  end - start, two decimals
+#   cpu_secs <file>                     user plus system CPU of children from bash `times` output saved in <file>
 #   gate_exit <blind-count> <fail-count>   exits 0 all OK, 2 any BLIND, else 1
 #   drop_tmp <dir>                      removes a temp dir only when it resolves inside PG_TMP
 #
 # OK: 0. BLIND: the check could not judge: 75 heavy slot busy (scripts/run.sh), 124 timeout, 126 or 127 cannot run,
 # 137 killed (timeout -k or the MEMORY_MAX cap), and 2 only when the caller says its stage uses 2 for a usage or build
 # failure (pass usage-is-blind=1). FAIL: any other nonzero, the check itself saying no. A timeout is BLIND, not FAIL:
-# it says nothing about the code, only that the budget was wrong or the slot was taken.
+# it says nothing about the code, only that the budget was wrong or the slot was taken. SLOW: the check passed over its
+# budget row (baselines/gate-budgets.tsv); red like FAIL, since a stage that creeps a little every run must cross it.
 
 verdict_of() {
     local rc=$1 usage_blind=${2:-0}
@@ -21,6 +24,20 @@ verdict_of() {
         2) if (( usage_blind )); then echo BLIND; else echo FAIL; fi ;;
         *) echo FAIL ;;
     esac
+}
+
+judge() {
+    if [[ $1 == OK && -n ${3:-} ]] && awk -v m="$2" -v b="$3" 'BEGIN { exit !(m > b) }'; then
+        echo SLOW
+    else
+        echo "$1"
+    fi
+}
+
+# Line 2 of `times` is the children's user and system time, as 0m1.234s each (bash rounds to milliseconds).
+cpu_secs() {
+    awk 'NR == 2 { t = 0; for (i = 1; i <= 2; i++) { split($i, p, "m"); sub("s", "", p[2]); t += p[1] * 60 + p[2] }
+                   printf "%.2f", t }' "$1"
 }
 
 now() {
