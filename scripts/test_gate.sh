@@ -28,7 +28,7 @@ mkdir -p "$t/plain"; echo x > "$t/plain/f"
 out=$("$clone/scripts/gate.sh" "$t/plain" quick 2> "$t/stderr"); rc=$?
 (( rc == 0 )) && grep -qE '^OK lint ' <<< "$out" && [[ $(tail -n 1 <<< "$out") == "GATE OK (quick: 1 stages, "* ]] \
     && grep -q 'no product stage runs at tier quick' "$t/stderr" || fail "shipped gate: exit $rc: $out $(cat "$t/stderr")"
-rm -r -- "$clone/.git"
+rm -rf -- "$clone/.git"
 pass
 
 python3 - "$clone/scripts/gate.sh" <<'PY'
@@ -67,5 +67,5 @@ out=$("$clone/scripts/gate.sh" "$t/tree" quick 2> /dev/null); rc=$?
 grep -qE '^FAIL bad ' <<< "$out" || fail "live run.sh edit changed the verdict: $out"
 pass
 
-[[ $t == "${TMPDIR:-/tmp}"/test-gate.* ]] && rm -r -- "$t"
+[[ $t == "${TMPDIR:-/tmp}"/test-gate.* ]] && rm -rf -- "$t"
 echo "gate: $cases cases OK"

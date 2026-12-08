@@ -6,9 +6,10 @@ One file per micro-decision, `NNN-<slug>.md`, written by `scripts/new-id.sh deci
 ---
 status: open | decided | deferred | confirmed | overturned
 decided_by: bot | human-asked | human-informed | none
+human: none | <dev handle>[, <dev handle>...]
 touches: <path::Symbol, in the human repo, lead or a harness>
 revisit_when: <an event: a module lands, a bench exists; never a session number>
-session: session-vN
+session: session-vN (or session-<dev>-vN)
 replaced_by: <D-NNN, only when overturned>
 ---
 # D-NNN: <the decision in one line>

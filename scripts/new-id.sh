@@ -12,6 +12,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=lib/env.sh
+source "$root/scripts/lib/env.sh" 2> /dev/null || true
 # shellcheck source=lib/alloc.sh
 source "$root/scripts/lib/alloc.sh"
 usage() { sed -n 4,6p "$0" >&2; exit 2; }
@@ -28,8 +30,10 @@ esac
 mkdir -p "$dir"
 
 if [[ -n $session_dir ]]; then
-    session=$(basename "$(cd "$session_dir" && pwd)" | grep -oE '^session-v[0-9]+') \
-        || { echo "new-id: $session_dir is not a sessions/session-vN-... folder" >&2; exit 2; }
+    session=$(basename "$(cd "$session_dir" && pwd)" | grep -oE '^session-([a-z0-9]+-)?v[0-9]+') \
+        || { echo "new-id: $session_dir is not a sessions/session-[<dev>-]vN-... folder" >&2; exit 2; }
+elif [[ -n ${DEV:-} ]]; then
+    session=session-${DEV}-v$(highest_number "$root/sessions" "session-${DEV}-v#-*")
 else
     session=session-v$(highest_number "$root/sessions" 'session-v#-*')
 fi

@@ -14,6 +14,7 @@ TEMPLATES = {
     "decision": """---
 status: open
 decided_by: none
+human: none
 touches: <path::Symbol in the human repo, lead or a harness>
 revisit_when: <the event that reopens it>
 session: {session}

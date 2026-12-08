@@ -221,7 +221,7 @@ def short_ref(ref):
     return ref[len("refs/heads/"):] if ref.startswith("refs/heads/") else ref
 
 
-def lead_git_problem(rest, branch):
+def lead_git_problem(rest, branch, push_remotes=None):
     """Why a git subcommand run in the lead worktree would move a branch other than LEAD_BRANCH, or None."""
     sub, args = rest[0], rest[1:]
     flags = {a.split("=", 1)[0] for a in args if a.startswith("-")}
@@ -245,10 +245,19 @@ def lead_git_problem(rest, branch):
             return "git branch delete, rename or copy on a branch that is not LEAD_BRANCH"
         return None
     if sub == "push":
+        ops = git_operands(args, {"-o", "--push-option", "--repo", "--receive-pack", "--exec"})
+        repo_opt = option_value(args, "--repo")
+        if push_remotes is not None:
+            if not push_remotes:
+                return "git push refused: LEAD_PUSH_REMOTES=none (push PR branches from HUMAN_REPO instead)"
+            remote = repo_opt or (ops[0] if ops else None)
+            if not remote or remote not in push_remotes:
+                allowed = ", ".join(sorted(push_remotes))
+                return f"git push to {remote or '(default)'}: LEAD_PUSH_REMOTES allows only {allowed}"
         bad = flags & {"--all", "--branches", "--mirror", "--tags", "--delete", "-d", "--prune"}
         if bad:
             return f"git push {' '.join(sorted(bad))} reaches past LEAD_BRANCH"
-        for spec in git_operands(args, {"-o", "--push-option", "--repo", "--receive-pack", "--exec"})[1:]:
+        for spec in (ops if repo_opt else ops[1:]):
             src, _, dst = spec.lstrip("+").partition(":")
             dst = dst if ":" in spec else src
             if not src or not (ours(dst) or dst == "HEAD"):
@@ -293,7 +302,7 @@ def git_problem(argv, cwd, bounds):
         return None
     if not any(bounds.human(p) for p in places):
         if bounds.lead and any(inside(p, bounds.lead) for p in places):
-            return lead_git_problem(rest, bounds.branch)
+            return lead_git_problem(rest, bounds.branch, bounds.push_remotes)
         return None
     if lead_setup(rest, places[0], bounds):
         return None
@@ -314,8 +323,8 @@ def git_problem(argv, cwd, bounds):
 class Bounds:
     """HUMAN_REPO, and the lead worktree carved out of it: human(path) is True only for the human's own files."""
 
-    def __init__(self, hr, lead, branch):
-        self.hr, self.lead, self.branch = hr, lead, branch
+    def __init__(self, hr, lead, branch, push_remotes=None):
+        self.hr, self.lead, self.branch, self.push_remotes = hr, lead, branch, push_remotes
 
     def human(self, path):
         return inside(path, self.hr) and not (self.lead and inside(path, self.lead))
@@ -394,17 +403,43 @@ def rm_check(argv, _writes, cwd):
     return next((f"recursive delete of {why}" for t in targets if (why := deletable(t, cwd))), None)
 
 
-def setting(key):
-    """KEY from the environment, else project.env; None when unset or empty."""
+DEV_REF = re.compile(r"\$\{?DEV\}?\b")
+
+
+def raw_setting(key):
+    """KEY from the environment, else project.local.env, else project.env; None when unset or empty."""
     value = os.environ.get(key)
     if value is None:
-        try:
-            with open(os.path.join(ROOT, "project.env")) as f:
-                value = next((m.group(1).strip().strip("'\"") for line in f
-                              if (m := re.match(rf"^{key}=(.*)$", line.strip()))), None)
-        except OSError:
-            value = None
+        for name in ("project.local.env", "project.env"):
+            try:
+                with open(os.path.join(ROOT, name)) as f:
+                    hit = next((m.group(1).strip().strip("'\"") for line in f
+                                if (m := re.match(rf"^{key}=(.*)$", line.strip()))), None)
+                    if hit is not None:
+                        value = hit
+                        break
+            except OSError:
+                continue
     return value or None
+
+
+def setting(key):
+    """KEY with $DEV expanded when DEV is set; returns None (fail closed) if an unexpanded $DEV remains."""
+    value = raw_setting(key)
+    if not value or key not in ("LEAD_BRANCH", "LEAD_WORKTREE") or not DEV_REF.search(value):
+        return value
+    dev = raw_setting("DEV")
+    return DEV_REF.sub(dev, value) if dev else None
+
+
+def push_remotes_setting():
+    """None (unrestricted), empty set (`none`: refuse all lead pushes), or set of allowed remote names."""
+    value = raw_setting("LEAD_PUSH_REMOTES")
+    if not value:
+        return None
+    if value.strip().lower() == "none":
+        return set()
+    return {tok for tok in re.split(r"[\s,]+", value.strip()) if tok}
 
 
 def setting_path(key):
@@ -426,7 +461,7 @@ def judge(mode, data):
     hr = setting_path("HUMAN_REPO")
     if not hr:
         return "guard-human-repo: refused: HUMAN_REPO is unset or empty (environment or project.env); failing closed"
-    bounds = Bounds(hr, setting_path("LEAD_WORKTREE"), setting("LEAD_BRANCH"))
+    bounds = Bounds(hr, setting_path("LEAD_WORKTREE"), setting("LEAD_BRANCH"), push_remotes_setting())
     tool = data.get("tool_name") or ""
     if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
         target = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
@@ -438,7 +473,7 @@ def judge(mode, data):
                 token = re.sub(r"\$\{?" + re.escape(k) + r"\}?(?!\w)", lambda _m, v=v: v, token)
             return os.path.expanduser(token)
         why = walk(tool_input.get("command") or "", cwd, human_check(bounds), expand)
-    if why and "LEAD_BRANCH" in why:
+    if why and ("LEAD_BRANCH" in why or "LEAD_PUSH_REMOTES" in why):
         return (f"guard-human-repo: refused: {why}. The lead worktree's refs are the human repo's: agents move "
                 f"LEAD_BRANCH ({bounds.branch or 'unset'}) and nothing else. `git restore` puts files back.")
     return why and (f"guard-human-repo: refused: {why}. {hr} is the human's (HUMAN_REPO): read, build and test it, "

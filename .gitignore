@@ -1,3 +1,5 @@
+# Per-developer local overrides (DEV, local LEAD_BRANCH/LEAD_WORKTREE, machine paths).
+project.local.env
 # Session scratch: experiments and run output, never committed (the pre-commit hook refuses it too).
 sessions/*/scratch/
 # Spike code is tracked under spikes/<session>/; its build output never is.

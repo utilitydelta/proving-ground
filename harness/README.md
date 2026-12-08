@@ -37,6 +37,7 @@ Build output never lands in `TREE`: `scripts/run.sh` points caches at `.run/buil
 
 | Ecosystem | Recipe |
 |---|---|
+| Rust | One wrapper, `harness/rust/cargo.sh`, passes `--config 'patch."<url>".<crate>.path="'"$TREE/<crate>"'"'` (or writes a workspace/manifest copy into `$RUN_OUT` pointing at `$TREE`), with `CARGO_TARGET_DIR=$RUN_DIR/build/cargo` |
 | TypeScript / JS | `await import(path.join(process.env.TREE, "src/index.ts"))` through tsx, or the built JS from a snapshot copy. No `file:` dependency |
 | Python | `sys.path.insert(0, os.environ["TREE"])` (or `TREE/src`) before the product import |
 | Go | One wrapper, `harness/go/go.sh`, writes a `go.work` into `$RUN_OUT` using the harness module and `$TREE` and runs `go "$@"` |

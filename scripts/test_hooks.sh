@@ -162,6 +162,18 @@ lexpect refuse Bash "$nested" "git checkout main" LEAD_WORKTREE="$nested"
 lexpect refuse Bash "$nested" "echo x > ../../a.py" LEAD_WORKTREE="$nested"
 lexpect refuse Write "$root" "$hr/src/a.py" LEAD_WORKTREE="$nested"
 lexpect refuse Bash "$hr" "git commit -am x" LEAD_WORKTREE="$nested"
+# LEAD_PUSH_REMOTES: `none` blocks every push from lead; a list allows only those remotes.
+lexpect refuse Bash "$lead" "git push origin lead" LEAD_PUSH_REMOTES=none
+lexpect refuse Bash "$lead" "git push" LEAD_PUSH_REMOTES=none
+lexpect refuse Bash "$lead" "git push origin lead" LEAD_PUSH_REMOTES=private
+lexpect refuse Bash "$lead" "git push" LEAD_PUSH_REMOTES=private
+lexpect allow Bash "$lead" "git push private lead" LEAD_PUSH_REMOTES=private
+lexpect allow Bash "$lead" "git push --repo=private lead" LEAD_PUSH_REMOTES=private
+lexpect refuse Bash "$lead" "git push --repo=private main" LEAD_PUSH_REMOTES=private
+# $DEV expansion in LEAD_BRANCH: expands when DEV is set, fails closed when DEV is empty.
+lexpect allow Bash "$lead" "git checkout bot-lead-tyson" LEAD_BRANCH='bot-lead-$DEV' DEV=tyson
+lexpect refuse Bash "$lead" "git checkout bot-lead-henrik" LEAD_BRANCH='bot-lead-$DEV' DEV=tyson
+lexpect refuse Bash "$lead" "git checkout bot-lead-tyson" LEAD_BRANCH='bot-lead-$DEV' DEV=
 
 rmdir "$hr" "$lead"
 if (( failures )); then

@@ -42,14 +42,15 @@ INDEX_LINE_MAX = 400
 SESSION_LINE_MAX = 150
 SKILL_LINES_MAX = 120
 SKILL_BYTES_MAX = 12 * 1024
-ROOT_ALLOWED = {"README.md", "AGENTS.md", "CLAUDE.md", "INDEX.md", "project.env", ".gitignore", "LICENSE"}
+ROOT_ALLOWED = {"README.md", "AGENTS.md", "CLAUDE.md", "INDEX.md", "project.env", "project.local.env", ".gitignore", "LICENSE"}
 ROOT_DIRS = {".agents", ".claude", ".git", ".run", "baselines", "decisions", "docs", "harness", "risks", "scripts",
              "sessions", "spikes"}
 SPIKE_HEADINGS = ("## Question", "## Answer", "## Evidence", "## Decisions")
 HUMAN_PLACEHOLDER = "../your-product"
 STAGE_LINE = re.compile(r"^\s*stage\s")
 UNITS = {"": 1, "K": 1 << 10, "M": 1 << 20, "G": 1 << 30, "T": 1 << 40}
-SESSION_NAME = re.compile(r"session-v\d+-[a-z]+-[a-z0-9-]*[a-z0-9]")
+SESSION_NAME = re.compile(r"session-(?:[a-z0-9]+-)?v\d+-[a-z]+-[a-z0-9-]*[a-z0-9]")
+DEV_REF = re.compile(r"\$\{?DEV\}?\b")
 PLACEHOLDER = re.compile(r"<[^<>\n]+>")
 TIERS = ("probe", "targeted", "quick", "harness", "full")
 TREE_REF = re.compile(r"\$TREE\b|\$\{TREE\}")
@@ -57,17 +58,23 @@ TAG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
 
 def project_env(root):
-    """KEY=value lines of project.env; values unquoted, $HOME expanded, nothing else. The environment wins."""
+    """KEY=value lines of project.env overlaid with project.local.env; $HOME and $DEV expanded. Environment wins."""
     env = {}
-    path = root / "project.env"
-    if path.is_file():
-        for line in path.read_text().splitlines():
-            m = re.match(r"^([A-Z_][A-Z0-9_]*)=(.*)$", line.strip())
-            if m:
-                env[m.group(1)] = m.group(2).strip().strip("'\"").replace("$HOME", os.environ.get("HOME", ""))
-    for key in env:
+    for name in ("project.env", "project.local.env"):
+        path = root / name
+        if path.is_file():
+            for line in path.read_text().splitlines():
+                m = re.match(r"^([A-Z_][A-Z0-9_]*)=(.*)$", line.strip())
+                if m:
+                    env[m.group(1)] = m.group(2).strip().strip("'\"").replace("$HOME", os.environ.get("HOME", ""))
+    for key in list(env) + ["DEV", "MULTI_DEV", "LEAD_BRANCH", "LEAD_WORKTREE", "LEAD_PUSH_REMOTES", "HUMAN_REPO"]:
         if key in os.environ:
             env[key] = os.environ[key]
+    dev = env.get("DEV", "")
+    for key in ("LEAD_BRANCH", "LEAD_WORKTREE"):
+        val = env.get(key, "")
+        if val and DEV_REF.search(val):
+            env[key] = DEV_REF.sub(dev, val) if dev else ""
     return env
 
 
@@ -181,13 +188,14 @@ def scratch(root, env):
             "clears session scratch, scripts/clean-tmp.sh clears .run"]
 
 
-def registers(root):
+def registers(root, env):
     out = []
-    env = dict(os.environ, DECISIONS_DIR=str(root / "decisions"), RISKS_DIR=str(root / "risks"),
-               SESSIONS_DIR=str(root / "sessions"))
+    sub_env = dict(os.environ, DECISIONS_DIR=str(root / "decisions"), RISKS_DIR=str(root / "risks"),
+                   SESSIONS_DIR=str(root / "sessions"), PROJECT_ROOT=str(root),
+                   MULTI_DEV=env.get("MULTI_DEV", ""))
     for script in ("decisions.py", "risks.py", "findings.py"):
         run = subprocess.run([sys.executable, str(SCRIPTS / script), "check"], capture_output=True, text=True,
-                             errors="replace", env=env)
+                             errors="replace", env=sub_env)
         if run.returncode:
             # Problem lines, then one line that always says the script failed: a crash prints no problem lines.
             out += [f"{script} check: {line}" for line in run.stdout.splitlines()[:-1]]
@@ -380,7 +388,7 @@ def main(args):
         errors, warnings = adoption(ROOT, env), []
     else:
         errors = (index_lines(ROOT) + skills(ROOT) + loose_files(ROOT) + loose_dirs(ROOT) + spikes(ROOT)
-                  + registers(ROOT) + coverage(ROOT) + frozen_sessions(ROOT))
+                  + registers(ROOT, env) + coverage(ROOT) + frozen_sessions(ROOT))
         warnings = []
         (warnings if "--cheap" in args else errors).extend(scratch(ROOT, env))
     for w in warnings:

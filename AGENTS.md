@@ -16,7 +16,7 @@ Filled in when adopting (`project.env` too); `scripts/lint.py --adoption` fails 
 ## The boundary
 
 - **Never write to the human repo**: not its working tree, not its branches. Read it, build it out of tree, test it. A problem in human code is a finding, never an edit.
-- **Lead** (optional): agents build ahead of the human on `LEAD_BRANCH`, only inside `LEAD_WORKTREE`, rebased onto the human's main whenever it moves. The human replays lead code by typing it (`human-replay:*` skills); nothing reaches main any other way. A defect in lead or a harness is fixed by agents and noted in the unit record.
+- **Lead** (optional): agents build ahead of the human on `LEAD_BRANCH`, only inside `LEAD_WORKTREE`, rebased onto the human's main whenever it moves. The human replays lead code by typing it (`human-replay:*` skills); nothing reaches main any other way. A defect in lead or a harness is fixed by agents and noted in the unit record. In multi-developer repos (`MULTI_DEV=1`), each developer sets `DEV=<handle>` in gitignored `project.local.env` so lead branches (`bot-lead-$DEV`) and sessions (`session-<dev>-vN-...`) never collide; `LEAD_PUSH_REMOTES` locks where lead may push.
 - **Spikes** answer a question with throwaway code in `spikes/` (`spike` skill). Spike code never becomes lead or harness code by copy; it is rebuilt through `task`.
 - An experiment on changed human code edits a copy in the session's `scratch/`. No symlinks to the human repo, no git inside a copy.
 

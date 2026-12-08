@@ -1,6 +1,6 @@
 # Sessions
 
-Append-only history. One folder per session, `session-vN-<mode>-<slug>/`, made by `scripts/new-session.sh <mode> <slug>`, frozen after `finish`.
+Append-only history. One folder per session, `session-vN-<mode>-<slug>/` (or `session-<dev>-vN-<mode>-<slug>/` when `DEV` is set in `project.local.env`), made by `scripts/new-session.sh <mode> <slug>`, frozen after `finish`.
 
 ## Files
 

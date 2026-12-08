@@ -37,6 +37,14 @@ Optional. Agents build ahead of the human on a branch of the human repo (`LEAD_B
 git -C <human repo> worktree add -b bots/lead ../<repo>-lead
 ```
 
+## Multi-developer repos
+
+When several developers share one bot repo, set `MULTI_DEV=1` in `project.env`, use `$DEV` in `LEAD_BRANCH` / `LEAD_WORKTREE` (e.g. `bot-lead-$DEV`, `../<repo>-lead-$DEV`), and have each developer put `DEV=<handle>` (lowercase alphanumeric, e.g. `tyson`, `henrik`) in gitignored `project.local.env`:
+
+- **Sessions** namespace as `session-<dev>-vN-<mode>-<slug>` with independent per-developer numbering, so concurrent branches never collide.
+- **Decisions** require `human: <handle>` whenever a human answers or confirms (`scripts/decisions.py by <dev>` filters by developer; `stats` breaks down per human).
+- **Public upstream repos**: set `LEAD_PUSH_REMOTES=none` (or a private fork remote name) in `project.env` so agents in `LEAD_WORKTREE` can never push lead branches to public `origin`.
+
 ## Adopting it
 
 1. `gh repo create <name> --private --template utilitydelta/proving-ground --clone`, or clone and repoint `origin`. `scripts/push.sh` refuses to push to the template.

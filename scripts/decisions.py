@@ -6,6 +6,7 @@
   scripts/decisions.py open               open and deferred, with their triggers
   scripts/decisions.py touches <text>     decisions whose touches contains <text>
   scripts/decisions.py trigger <text>     decisions whose revisit_when contains <text>
+  scripts/decisions.py by <dev>           decisions ruled by <dev> (human:) or raised in <dev>'s session
   scripts/decisions.py stats              count by decided_by and status, overturn rate per source, provisional count
   scripts/decisions.py brief <session>    one prose line per decision of that session, owner and status spelled out
   scripts/decisions.py brief <text>       the same for decisions whose touches contains <text>
@@ -14,6 +15,8 @@
 
 Files are decisions/NNN-<slug>.md with a '# D-NNN: <title>' line; check judges every *.md but README.md, so a
 misnamed or non-UTF-8 file is a problem, never skipped. DECISIONS_DIR overrides the folder (tests).
+In multi-developer repos (`MULTI_DEV=1` in project.env), human-ruled and confirmed decisions must name the developer(s)
+in `human:` (lowercase alphanumeric handles, comma-separated if joint; `none` when open/deferred/bot).
 Columns: id, status, decided_by, touches, title.
 """
 import os
@@ -23,16 +26,39 @@ import sys
 
 from skeleton import placeholder_problems, read_register, register_files
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(os.environ.get("PROJECT_ROOT") or pathlib.Path(__file__).resolve().parent.parent)
 DIR = pathlib.Path(os.environ.get("DECISIONS_DIR") or ROOT / "decisions")
 STATUS = ("open", "decided", "deferred", "confirmed", "overturned")
 BY = ("bot", "human-asked", "human-informed", "none")
 REQUIRED = ("status", "decided_by", "touches", "revisit_when", "session")
 # A trigger is an event (a module lands, a bench exists). A session number is a date in disguise: nobody watches for it.
-SESSION_TRIGGER = re.compile(r"\bsession-v?\d+\b", re.I)
+SESSION_TRIGGER = re.compile(r"\bsession-(?:[a-z0-9]+-)?v?\d+\b", re.I)
+HANDLE = re.compile(r"[a-z0-9]+")
 
 
 NAME = re.compile(r"\d+-.+\.md")
+
+
+def is_multi_dev():
+    val = os.environ.get("MULTI_DEV")
+    if val is not None:
+        return val.strip() == "1"
+    for name in ("project.local.env", "project.env"):
+        path = ROOT / name
+        if path.is_file():
+            for line in path.read_text().splitlines():
+                m = re.match(r"^MULTI_DEV=(.*)$", line.strip())
+                if m:
+                    return m.group(1).strip().strip("'\"") == "1"
+    return False
+
+
+def humans_of(d):
+    """List of developer handles named in `human:`, empty when omitted or `none`."""
+    raw = (d.get("human") or "").strip()
+    if not raw or raw == "none":
+        return []
+    return [h.strip() for h in raw.split(",") if h.strip()]
 
 
 def load(path):
@@ -47,7 +73,9 @@ def load(path):
     return fields
 
 
-def problems(d):
+def problems(d, multi_dev=None):
+    if multi_dev is None:
+        multi_dev = is_multi_dev()
     if d["unreadable"]:
         return [d["unreadable"]]
     if not NAME.fullmatch(d["path"].name):
@@ -67,14 +95,30 @@ def problems(d):
         out.append("overturned without replaced_by")
     if d.get("status") == "confirmed" and d.get("decided_by") in ("bot", "none"):
         out.append(f"confirmed with decided_by {d.get('decided_by')}: confirmation is the human ruling by name")
+    raw_human = d.get("human")
+    if raw_human is not None and raw_human != "" and raw_human != "none":
+        bad_handles = [h for h in humans_of(d) if not HANDLE.fullmatch(h)]
+        if bad_handles or not humans_of(d):
+            out.append(f"human {raw_human!r} must be 'none' or lowercase alphanumeric handle(s) separated by commas")
+        elif d.get("decided_by") == "bot" and d.get("status") != "confirmed":
+            out.append(f"human {raw_human!r} set on a bot decision; leave human: none until a human rules")
+    if multi_dev and (d.get("decided_by") in ("human-asked", "human-informed") or d.get("status") == "confirmed"):
+        if not humans_of(d):
+            out.append("MULTI_DEV=1 requires human: <handle> on human-ruled or confirmed decisions")
     if SESSION_TRIGGER.search(d.get("revisit_when", "")):
         out.append(f"revisit_when names a session ({d['revisit_when']!r}); name the event that should reopen it")
     return out + placeholder_problems(d["text"])
 
 
+def by_label(d):
+    by = d.get("decided_by")
+    hs = humans_of(d)
+    return f"{by} ({', '.join(hs)})" if hs else by
+
+
 def show(ds):
     for d in ds:
-        print(f"{d['id']}\t{d.get('status')}\t{d.get('decided_by')}\t{d.get('touches')}\t{d['title']}")
+        print(f"{d['id']}\t{d.get('status')}\t{by_label(d)}\t{d.get('touches')}\t{d['title']}")
 
 
 def provisional(ds):
@@ -91,6 +135,12 @@ def stats(ds):
         rate = f"{overturned}/{ruled} ({100 * overturned // ruled}%)" if ruled else "-"
         print(by + "\t" + "\t".join(map(str, row)) + "\t" + rate)
     print(f"provisional\t{len(provisional(ds))}")
+    people = sorted({h for d in ds for h in humans_of(d)})
+    if people:
+        print("\nhuman\t" + "\t".join(cols))
+        for person in people:
+            row = [sum(1 for d in ds if person in humans_of(d) and d.get("status") == c) for c in cols]
+            print(person + "\t" + "\t".join(map(str, row)))
 
 
 OWNER = {
@@ -114,13 +164,16 @@ def brief(ds, key):
         if not wanted:
             continue
         tail = f", replaced by {d['replaced_by']}" if d.get("replaced_by") else ""
+        hs = humans_of(d)
+        who = f" ({', '.join(hs)})" if hs else ""
         when = f" Revisit when: {d.get('revisit_when')}." if d.get("status") in ("decided", "deferred", "open") else ""
-        print(f"{d['id']}: {d['title']}. Owner: {OWNER.get(d.get('decided_by'), '?')}. "
+        print(f"{d['id']}: {d['title']}. Owner: {OWNER.get(d.get('decided_by'), '?')}{who}. "
               f"Status: {STATE.get(d.get('status'), '?')}{tail}.{when}\n")
 
 
 def check(ds):
-    bad = [(d["path"].name, p) for d in ds for p in problems(d)]
+    multi = is_multi_dev()
+    bad = [(d["path"].name, p) for d in ds for p in problems(d, multi)]
     ids = [d["id"] for d in ds]
     bad += [(i, "duplicate id") for i in sorted({i for i in ids if ids.count(i) > 1})]
     for name, p in bad:
@@ -143,6 +196,9 @@ def main(args):
     elif cmd in ("touches", "trigger") and len(args) == 2:
         key = "touches" if cmd == "touches" else "revisit_when"
         show([d for d in ds if args[1] in d.get(key, "")])
+    elif cmd == "by" and len(args) == 2:
+        dev = args[1]
+        show([d for d in ds if dev in humans_of(d) or d.get("session", "").startswith(f"session-{dev}-v")])
     elif cmd == "stats":
         stats(ds)
     elif cmd == "brief" and len(args) == 2:

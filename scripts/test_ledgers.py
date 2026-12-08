@@ -141,8 +141,47 @@ class Registers(unittest.TestCase):
         self.assertEqual(lines["human-informed"][-1], "0/1 (0%)")
         self.assertEqual(lines["bot"][-1], "-")
         self.assertEqual(lines["provisional"], ["provisional", "3"])
-        provisional = self.run_script("decisions.py", "provisional").stdout.splitlines()
-        self.assertEqual([l.split("\t")[0] for l in provisional], ["D-001", "D-002", "D-003"])
+        out = self.run_script("decisions.py", "provisional")
+        self.assertEqual([l.split("\t")[0] for l in out.stdout.splitlines()], ["D-001", "D-002", "D-003"])
+
+    def test_decisions_multi_dev_human_field_and_queries(self):
+        self.write(self.decisions, "001-bot.md", decision("001", "decided", "bot", extra="human: none\n")
+                   .replace("session: session-v1", "session: session-henrik-v1"))
+        self.write(self.decisions, "002-tyson.md", decision("002", "confirmed", "human-informed", extra="human: tyson\n")
+                   .replace("session: session-v1", "session: session-tyson-v1"))
+        self.write(self.decisions, "003-joint.md", decision("003", "confirmed", "human-informed",
+                                                            extra="human: tyson, henrik\n"))
+        self.assertEqual(self.run_script("decisions.py", "check").returncode, 0)
+        multi = dict(self.env, MULTI_DEV="1")
+        out = subprocess.run([str(SCRIPTS / "decisions.py"), "check"], capture_output=True, text=True, env=multi)
+        self.assertEqual(out.returncode, 0, out.stdout)
+        # In MULTI_DEV=1, human-ruled or confirmed decisions must name a human.
+        self.write(self.decisions, "004-anon.md", decision("004", "confirmed", "human-informed"))
+        out = subprocess.run([str(SCRIPTS / "decisions.py"), "check"], capture_output=True, text=True, env=multi)
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn("MULTI_DEV=1 requires human: <handle>", out.stdout)
+        # Bot decision naming a human is rejected even outside MULTI_DEV.
+        (self.decisions / "004-anon.md").unlink()
+        self.write(self.decisions, "005-badbot.md", decision("005", "decided", "bot", extra="human: tyson\n"))
+        out = self.run_script("decisions.py", "check")
+        self.assertEqual(out.returncode, 1, out.stdout)
+        self.assertIn("set on a bot decision", out.stdout)
+        (self.decisions / "005-badbot.md").unlink()
+        # Session trigger catches namespaced session-tyson-v2 too.
+        self.write(self.decisions, "006-trig.md", decision("006", "decided", "bot", when="session-tyson-v2"))
+        self.assertIn("revisit_when names a session", self.run_script("decisions.py", "check").stdout)
+        (self.decisions / "006-trig.md").unlink()
+        # `by <dev>` matches human: or session-<dev>-v*, and `stats` prints per-human rows.
+        by_henrik = [l.split("\t")[0] for l in self.run_script("decisions.py", "by", "henrik").stdout.splitlines()]
+        self.assertEqual(by_henrik, ["D-001", "D-003"])
+        by_tyson = [l.split("\t")[0] for l in self.run_script("decisions.py", "by", "tyson").stdout.splitlines()]
+        self.assertEqual(by_tyson, ["D-002", "D-003"])
+        listed = self.run_script("decisions.py", "list").stdout
+        self.assertIn("human-informed (tyson)", listed)
+        stats_out = self.run_script("decisions.py", "stats").stdout
+        self.assertIn("\nhuman\t", stats_out)
+        self.assertIn("tyson\t0\t0\t0\t2\t0", stats_out)
+        self.assertIn("henrik\t0\t0\t0\t1\t0", stats_out)
 
     def assert_risk_problem(self, text, expected):
         self.write(self.risks, "R001-x.md", text)
@@ -632,6 +671,50 @@ class Scaffolding(unittest.TestCase):
                                                  "# ADOPT: product stages above."))
         out = subprocess.run(lint, capture_output=True, text=True, env=self.env)
         self.assertEqual(out.returncode, 0, out.stderr)
+
+    def test_multi_dev_sessions_local_env_and_frozen(self):
+        (self.root / "project.env").write_text(
+            "MULTI_DEV=1\nHUMAN_REPO=../product\nLEAD_BRANCH=bot-lead-$DEV\nLEAD_WORKTREE=../product-lead-$DEV\n")
+        # Without DEV set, MULTI_DEV=1 refuses new-session.sh.
+        bad = self.run_script("new-session.sh", "task", "no-dev")
+        self.assertEqual(bad.returncode, 2)
+        self.assertIn("MULTI_DEV=1 requires DEV=<handle>", bad.stderr)
+        # project.local.env supplies DEV and expands LEAD_BRANCH / LEAD_WORKTREE.
+        (self.root / "project.local.env").write_text("DEV=tyson\n")
+        s1 = pathlib.Path(self.run_script("new-session.sh", "task", "chaos-net").stdout.strip())
+        self.assertEqual(s1.name, "session-tyson-v1-task-chaos-net")
+        self.assertIn("Owner: tyson", (s1 / "goal.md").read_text())
+        self.assertIn("Owner: tyson", (s1 / "report.md").read_text())
+        # Another developer gets an independent sequence via --dev or DEV env override.
+        s2 = pathlib.Path(self.run_script("new-session.sh", "--dev", "henrik", "task", "io-fix").stdout.strip())
+        self.assertEqual(s2.name, "session-henrik-v1-task-io-fix")
+        s3 = pathlib.Path(self.run_script("new-session.sh", "spike", "probe").stdout.strip())
+        self.assertEqual(s3.name, "session-tyson-v2-spike-probe")
+        # new-id.sh extracts session-tyson-v1 from a namespaced session folder.
+        dec = pathlib.Path(self.run_script("new-id.sh", "decision", "cache-cap", str(s1)).stdout.strip())
+        self.assertIn("session: session-tyson-v1", dec.read_text())
+        self.assertIn("human: none", dec.read_text())
+        dec.unlink()
+        # project_env in lint.py expands $DEV from project.local.env and honors env override.
+        check_py = (
+            "import pathlib, sys; sys.path.insert(0, sys.argv[1]); import lint; "
+            "e = lint.project_env(pathlib.Path(sys.argv[2])); print(e['LEAD_BRANCH'], e['LEAD_WORKTREE'])"
+        )
+        out = subprocess.run([sys.executable, "-c", check_py, str(self.root / "scripts"), str(self.root)],
+                             capture_output=True, text=True, env=self.env)
+        self.assertEqual(out.stdout.strip(), "bot-lead-tyson ../product-lead-tyson", out.stderr)
+        # Frozen-session enforcement recognizes session-<dev>-vN-* in INDEX.md.
+        (self.root / "INDEX.md").write_text("# Index\n\n## Sessions\n\nsession-tyson-v1-task-chaos-net: done\n")
+        (self.root / ".gitignore").write_text("project.local.env\n.run/\n")
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+        lint_cmd = [sys.executable, str(self.root / "scripts" / "lint.py")]
+        self.assertEqual(subprocess.run(lint_cmd, capture_output=True, env=self.env).returncode, 0)
+        (s1 / "report.md").write_text("rewritten\n")
+        out = subprocess.run(lint_cmd, capture_output=True, text=True, env=self.env)
+        self.assertEqual(out.returncode, 1)
+        self.assertIn("sessions/session-tyson-v1-task-chaos-net/report.md:", out.stderr)
 
 
 class Affected(unittest.TestCase):

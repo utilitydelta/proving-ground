@@ -111,5 +111,5 @@ out=$(python3 "$clone/scripts/gate_ledger.py" seed-budgets --reason fixture --fl
     || fail "seed-budgets: $rc $out"
 pass
 
-[[ $t == "${TMPDIR:-/tmp}"/test-gate-ledger.* ]] && rm -r -- "$t"
+[[ $t == "${TMPDIR:-/tmp}"/test-gate-ledger.* ]] && rm -rf -- "$t"
 echo "gate ledger: $cases cases OK"

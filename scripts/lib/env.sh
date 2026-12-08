@@ -11,18 +11,60 @@ ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
 load_project_env() {
     local file=${PROJECT_ENV:-$ROOT/project.env}
+    local local_file=${PROJECT_LOCAL_ENV:-$ROOT/project.local.env}
     [[ -f $file ]] || { echo "env: $file not found" >&2; return 1; }
-    local key keys saved=()
-    keys=$(grep -oE '^[A-Z_][A-Z0-9_]*=' "$file" | tr -d '=')
+    local key keys saved=() f
+    keys=$(
+        for f in "$file" "$local_file"; do
+            if [[ -f $f ]]; then
+                grep -oE '^[A-Z_][A-Z0-9_]*=' "$f" | tr -d '=' || true
+            fi
+        done | sort -u
+    )
     for key in $keys; do
         [[ -n ${!key+x} ]] && saved+=("$key=${!key}")
     done
+    # Defer `$DEV` expansion until DEV is known from project.local.env or the environment.
+    local raw_lead_branch= raw_lead_worktree=
+    raw_lead_branch=$({ grep -E '^LEAD_BRANCH=' "$file" 2>/dev/null || true; } | tail -n 1 | cut -d= -f2- | sed -e "s/^['\"]//" -e "s/['\"]$//")
+    raw_lead_worktree=$({ grep -E '^LEAD_WORKTREE=' "$file" 2>/dev/null || true; } | tail -n 1 | cut -d= -f2- | sed -e "s/^['\"]//" -e "s/['\"]$//")
+    DEV=${DEV:-}
     # shellcheck disable=SC1090
     source "$file"
-    local pair
-    for pair in "${saved[@]}"; do
+    if [[ -f $local_file ]]; then
+        if grep -qE '^LEAD_BRANCH=' "$local_file" 2>/dev/null; then
+            raw_lead_branch=$({ grep -E '^LEAD_BRANCH=' "$local_file" || true; } | tail -n 1 | cut -d= -f2- | sed -e "s/^['\"]//" -e "s/['\"]$//")
+        fi
+        if grep -qE '^LEAD_WORKTREE=' "$local_file" 2>/dev/null; then
+            raw_lead_worktree=$({ grep -E '^LEAD_WORKTREE=' "$local_file" || true; } | tail -n 1 | cut -d= -f2- | sed -e "s/^['\"]//" -e "s/['\"]$//")
+        fi
+        # shellcheck disable=SC1090
+        source "$local_file"
+    fi
+    local pair env_has_lb=0 env_has_lw=0
+    for pair in ${saved[@]+"${saved[@]}"}; do
         printf -v "${pair%%=*}" '%s' "${pair#*=}"
+        [[ ${pair%%=*} == LEAD_BRANCH ]] && env_has_lb=1
+        [[ ${pair%%=*} == LEAD_WORKTREE ]] && env_has_lw=1
     done
+    if (( ! env_has_lb )) && [[ $raw_lead_branch == *'$DEV'* || $raw_lead_branch == *'${DEV}'* ]]; then
+        if [[ -n ${DEV:-} ]]; then
+            LEAD_BRANCH=${raw_lead_branch//'${DEV}'/$DEV}
+            LEAD_BRANCH=${LEAD_BRANCH//'$DEV'/$DEV}
+        else
+            LEAD_BRANCH=
+            echo "env: warning: LEAD_BRANCH references \$DEV but DEV is unset; set DEV=<handle> in project.local.env" >&2
+        fi
+    fi
+    if (( ! env_has_lw )) && [[ $raw_lead_worktree == *'$DEV'* || $raw_lead_worktree == *'${DEV}'* ]]; then
+        if [[ -n ${DEV:-} ]]; then
+            LEAD_WORKTREE=${raw_lead_worktree//'${DEV}'/$DEV}
+            LEAD_WORKTREE=${LEAD_WORKTREE//'$DEV'/$DEV}
+        else
+            LEAD_WORKTREE=
+            echo "env: warning: LEAD_WORKTREE references \$DEV but DEV is unset; set DEV=<handle> in project.local.env" >&2
+        fi
+    fi
     for key in HUMAN_REPO LEAD_WORKTREE; do
         [[ -n ${!key:-} && ${!key} != /* ]] && printf -v "$key" '%s' "$ROOT/${!key}"
     done
